@@ -1,0 +1,517 @@
+//! Mapping screen: pick, edit, learn and save `.eosmap` mappings.
+
+use egui::{RichText, Ui};
+
+use super::theme::*;
+use super::{live, widgets, App, LearnTarget};
+use crate::devices::{palette, ControlEvent, EventKind};
+use crate::engine::Status;
+use crate::mapping::{Action, Binding, Condition};
+use crate::settings::{self, MappingSource, MAPPING_EXT};
+
+const KINDS: &[&str] = &[
+    "Fader", "Bump", "GO", "Stop / Back", "Eos key", "Parameter", "Bank up", "Bank down", "Sub", "Macro", "Command line", "Raw OSC",
+];
+
+const COMMON_PARAMS: &[&str] = &["pan", "tilt", "zoom", "color/hue", "color/sat", "ctc", "edge", "iris", "focus", "intens"];
+
+fn kind_of(a: &Action) -> usize {
+    match a {
+        Action::Fader(_) => 0,
+        Action::Bump(_) => 1,
+        Action::Key(k) if k == "go_0" => 2,
+        Action::Key(k) if k == "stop" => 3,
+        Action::Key(_) => 4,
+        Action::Param { .. } => 5,
+        Action::BankUp => 6,
+        Action::BankDown => 7,
+        Action::Sub(_) => 8,
+        Action::Macro(_) => 9,
+        Action::Cmd(_) => 10,
+        Action::Osc { .. } => 11,
+    }
+}
+
+fn default_action(kind: usize) -> Action {
+    match kind {
+        0 => Action::Fader(1),
+        1 => Action::Bump(1),
+        2 => Action::Key("go_0".into()),
+        3 => Action::Key("stop".into()),
+        4 => Action::Key("clear_cmd".into()),
+        5 => Action::Param { path: "pan".into(), step: 0.015 },
+        6 => Action::BankUp,
+        7 => Action::BankDown,
+        8 => Action::Sub(1),
+        9 => Action::Macro(1),
+        10 => Action::Cmd("Chan 1 Full Enter".into()),
+        _ => Action::Osc { addr: "/eos/".into(), args: vec![] },
+    }
+}
+
+/// Called when learn mode catches a control.
+pub fn apply_learned(app: &mut App, target: LearnTarget, ev: ControlEvent) {
+    let Some(info) = app.device() else { return };
+    let dev = (info.build)();
+    let Some(m) = app.mapping.as_mut() else { return };
+    match target {
+        LearnTarget::Existing(i) => {
+            if let Some(b) = m.bindings.get_mut(i) {
+                b.control = ev.control.clone();
+                b.motor = dev.is_motor(&ev.control);
+            }
+            app.toast(format!("Assigned {}", ev.control), GREEN);
+        }
+        LearnTarget::New => {
+            if let Some(i) = m.bindings.iter().position(|b| b.control == ev.control) {
+                app.selected = Some(i);
+                app.toast(format!("{} is already mapped; selected it", ev.control), ACCENT);
+                return;
+            }
+            let action = match ev.kind {
+                EventKind::Absolute(_) => {
+                    let next = (1..)
+                        .find(|n| !m.bindings.iter().any(|b| b.action == Action::Fader(*n)))
+                        .unwrap_or(1);
+                    Action::Fader(next)
+                }
+                EventKind::Encoder(_) => Action::Param { path: "pan".into(), step: 0.015 },
+                _ => Action::Key("go_0".into()),
+            };
+            m.bindings.push(Binding {
+                control: ev.control.clone(),
+                label: None,
+                action,
+                pickup: true,
+                motor: dev.is_motor(&ev.control),
+                when: Condition::Always,
+                color: None,
+                color_active: None,
+            });
+            app.selected = Some(m.bindings.len() - 1);
+            app.toast(format!("Added {}", ev.control), GREEN);
+        }
+    }
+    app.mapping_dirty = true;
+    app.push_mapping_live();
+}
+
+pub fn show(app: &mut App, ui: &mut Ui, st: &Status) {
+    widgets::screen_title(ui, "Mapping", "Choose what every fader, knob and button does. Edits apply live; save to keep them.");
+
+    let Some(info) = app.device() else {
+        live::banner(ui, ACCENT, "Choose your hardware in Setup first", "");
+        return;
+    };
+    let is_launchpad = info.id.starts_with("launchpad");
+
+    header(app, ui, info.id);
+    ui.add_space(10.0);
+
+    if let Some(err) = app.mapping_error.clone() {
+        live::banner(ui, RED, "This mapping has a problem", &err);
+        ui.add_space(8.0);
+        if ui.button("Use the built-in default instead").clicked() {
+            app.settings.mapping = None;
+            app.save_settings();
+            app.load_mapping();
+        }
+        return;
+    }
+    if app.learn.is_some() {
+        live::banner(ui, ACCENT, "Learning: move or press a control on your surface", "Press Esc to cancel.");
+        ui.add_space(10.0);
+    }
+    if app.mapping.is_none() {
+        return;
+    }
+
+    let avail = ui.available_height();
+    ui.columns(2, |cols| {
+        list(app, &mut cols[0], st, avail);
+        editor(app, &mut cols[1], is_launchpad);
+    });
+}
+
+fn header(app: &mut App, ui: &mut Ui, device_id: &str) {
+    ui.horizontal(|ui| {
+        let files = settings::list_mappings(device_id);
+        let mut choose: Option<Option<std::path::PathBuf>> = None;
+        let current = format!("{}{}", app.mapping_src.label(), if app.mapping_dirty { "  •  unsaved" } else { "" });
+        egui::ComboBox::from_id_salt("mapping_pick").width(260.0).selected_text(current).show_ui(ui, |ui| {
+            if ui.selectable_label(matches!(app.mapping_src, MappingSource::BuiltIn(_)), "Built-in default").clicked() {
+                choose = Some(None);
+            }
+            for (path, file) in &files {
+                let name = if file.name.is_empty() {
+                    path.file_stem().unwrap_or_default().to_string_lossy().into_owned()
+                } else {
+                    file.name.clone()
+                };
+                let sel = app.mapping_src == MappingSource::File(path.clone());
+                if ui.selectable_label(sel, name).clicked() {
+                    choose = Some(Some(path.clone()));
+                }
+            }
+        });
+        if let Some(c) = choose {
+            app.settings.mapping = c;
+            app.save_settings();
+            app.load_mapping();
+        }
+
+        let can_save = matches!(app.mapping_src, MappingSource::File(_));
+        if ui.add_enabled(can_save && app.mapping_dirty, egui::Button::new("💾  Save")).clicked() {
+            save(app, None);
+        }
+        ui.add(egui::TextEdit::singleline(&mut app.save_as_name).hint_text("New mapping name").desired_width(170.0));
+        if ui.add_enabled(!app.save_as_name.trim().is_empty(), egui::Button::new("Save as")).clicked() {
+            let name = app.save_as_name.trim().to_string();
+            save(app, Some(name));
+            app.save_as_name.clear();
+        }
+        if app.mapping_dirty && ui.button("↺  Revert").clicked() {
+            app.load_mapping();
+        }
+
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if app.learn == Some(LearnTarget::New) {
+                if ui.button("Cancel learn").clicked() {
+                    app.cancel_learn();
+                }
+            } else if widgets::big_button(ui, "✚  Learn new", ACCENT).clicked() {
+                app.begin_learn(LearnTarget::New);
+            }
+        });
+    });
+}
+
+fn save(app: &mut App, new_name: Option<String>) {
+    let Some(m) = app.mapping.as_mut() else { return };
+    let path = match (&new_name, &app.mapping_src) {
+        (Some(name), _) => {
+            let safe: String = name.chars().map(|c| if c.is_alphanumeric() || c == '-' || c == '_' || c == ' ' { c } else { '_' }).collect();
+            m.file.name = name.clone();
+            settings::mappings_dir().join(format!("{}.{MAPPING_EXT}", safe.trim()))
+        }
+        (None, MappingSource::File(p)) => p.clone(),
+        (None, MappingSource::BuiltIn(_)) => return,
+    };
+    match settings::save_mapping(&path, &m.to_file()) {
+        Ok(()) => {
+            app.mapping_dirty = false;
+            app.mapping_src = MappingSource::File(path.clone());
+            app.settings.mapping = Some(path.clone());
+            app.save_settings();
+            app.toast(format!("Saved {}", path.display()), GREEN);
+        }
+        Err(e) => app.toast(format!("Save failed: {e:#}"), RED),
+    }
+}
+
+fn list(app: &mut App, ui: &mut Ui, st: &Status, avail: f32) {
+    widgets::card(ui, "Controls", |ui| {
+        egui::ScrollArea::vertical().id_salt("bind_list").max_height(avail - 60.0).auto_shrink([false, false]).show(ui, |ui| {
+            let Some(m) = app.mapping.as_ref() else { return };
+            let mut clicked = None;
+            for (i, b) in m.bindings.iter().enumerate() {
+                let active = st.activity.get(&b.control).map(|t| t.elapsed().as_secs_f32()).unwrap_or(9.0);
+                let glow = (1.0 - active / 1.2).max(0.0);
+                if glow > 0.0 {
+                    ui.ctx().request_repaint();
+                }
+                let selected = app.selected == Some(i);
+                let fill = if selected { CARD_HI } else { CARD }.lerp_to_gamma(ACCENT.gamma_multiply(0.35), glow);
+                let resp = egui::Frame::new()
+                    .fill(fill)
+                    .stroke(egui::Stroke::new(1.0, if selected { ACCENT.gamma_multiply(0.7) } else { BORDER }))
+                    .corner_radius(egui::CornerRadius::same(8))
+                    .inner_margin(egui::Margin::symmetric(10, 6))
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.horizontal(|ui| {
+                            if let Some(c) = b.color {
+                                let (r, _) = ui.allocate_exact_size(egui::vec2(10.0, 10.0), egui::Sense::hover());
+                                ui.painter().circle_filled(r.center(), 5.0, palette_color(c));
+                            }
+                            ui.label(RichText::new(&b.control).monospace().color(ACCENT));
+                            ui.label(RichText::new("→").color(FAINT));
+                            ui.label(RichText::new(b.label.clone().unwrap_or_else(|| b.action.describe())).color(TEXT));
+                            if b.when == Condition::FixtureSelected {
+                                ui.label(RichText::new("fixtures").size(11.0).color(BLUE));
+                            }
+                        });
+                    })
+                    .response;
+                let resp = ui.interact(resp.rect, ui.scope_id().with(("bind_row", i)), egui::Sense::click());
+                if resp.hovered() {
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                }
+                if resp.clicked() {
+                    clicked = Some(i);
+                }
+            }
+            if let Some(i) = clicked {
+                app.selected = Some(i);
+            }
+            if m.bindings.is_empty() {
+                ui.label(RichText::new("Nothing mapped yet. Press \"Learn new\" and touch a control.").color(FAINT));
+            }
+        });
+    });
+}
+
+fn editor(app: &mut App, ui: &mut Ui, is_launchpad: bool) {
+    let idx = app.selected.filter(|i| app.mapping.as_ref().is_some_and(|m| *i < m.bindings.len()));
+    let Some(i) = idx else {
+        options(app, ui);
+        return;
+    };
+    let mut b = app.mapping.as_ref().unwrap().bindings[i].clone();
+    let original = format!("{b:?}");
+    let mut delete = false;
+    let mut learn = false;
+
+    widgets::card(ui, "Edit control", |ui| {
+        egui::Grid::new("edit").num_columns(2).spacing([14.0, 10.0]).show(ui, |ui| {
+            ui.label(RichText::new("Control").color(DIM));
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(&b.control).monospace().size(15.0).color(ACCENT));
+                let learning = app.learn == Some(LearnTarget::Existing(i));
+                if ui.button(if learning { "Listening..." } else { "Learn" }).clicked() {
+                    learn = true;
+                }
+            });
+            ui.end_row();
+
+            ui.label(RichText::new("Label").color(DIM));
+            let mut label = b.label.clone().unwrap_or_default();
+            if ui.add(egui::TextEdit::singleline(&mut label).hint_text("optional").desired_width(200.0)).changed() {
+                b.label = (!label.trim().is_empty()).then_some(label);
+            }
+            ui.end_row();
+
+            ui.label(RichText::new("Does").color(DIM));
+            let mut kind = kind_of(&b.action);
+            egui::ComboBox::from_id_salt("kind").width(200.0).selected_text(KINDS[kind]).show_ui(ui, |ui| {
+                for (k, name) in KINDS.iter().enumerate() {
+                    ui.selectable_value(&mut kind, k, *name);
+                }
+            });
+            if kind != kind_of(&b.action) {
+                b.action = default_action(kind);
+            }
+            ui.end_row();
+
+            action_fields(ui, &mut b.action);
+
+            ui.label(RichText::new("Active").color(DIM));
+            egui::ComboBox::from_id_salt("when")
+                .width(200.0)
+                .selected_text(match b.when {
+                    Condition::Always => "Always",
+                    Condition::FixtureSelected => "Only with fixtures selected",
+                    Condition::NothingSelected => "Only with nothing selected",
+                })
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(&mut b.when, Condition::Always, "Always");
+                    ui.selectable_value(&mut b.when, Condition::FixtureSelected, "Only with fixtures selected");
+                    ui.selectable_value(&mut b.when, Condition::NothingSelected, "Only with nothing selected");
+                });
+            ui.end_row();
+
+            if matches!(b.action, Action::Fader(_)) && !b.motor {
+                ui.label(RichText::new("Pickup").color(DIM));
+                ui.checkbox(&mut b.pickup, "Wait until the fader reaches the Eos level");
+                ui.end_row();
+            }
+
+            if is_launchpad {
+                ui.label(RichText::new("Colour").color(DIM));
+                colour_picker(ui, "c1", &mut b.color);
+                ui.end_row();
+                ui.label(RichText::new("When pressed").color(DIM));
+                colour_picker(ui, "c2", &mut b.color_active);
+                ui.end_row();
+            }
+        });
+        ui.add_space(12.0);
+        ui.horizontal(|ui| {
+            if ui.button(RichText::new("🗑  Remove").color(RED)).clicked() {
+                delete = true;
+            }
+            if ui.button("Done").clicked() {
+                app.selected = None;
+            }
+        });
+    });
+
+    if learn {
+        app.begin_learn(LearnTarget::Existing(i));
+    }
+    let m = app.mapping.as_mut().unwrap();
+    if delete {
+        m.bindings.remove(i);
+        app.selected = None;
+        app.mapping_dirty = true;
+        app.push_mapping_live();
+    } else if format!("{b:?}") != original {
+        m.bindings[i] = b;
+        app.mapping_dirty = true;
+        app.push_mapping_live();
+    }
+}
+
+fn num(ui: &mut Ui, label: &str, n: &mut u32) {
+    ui.label(RichText::new(label).color(DIM));
+    ui.add(egui::DragValue::new(n).range(1..=9999));
+    ui.end_row();
+}
+
+fn action_fields(ui: &mut Ui, a: &mut Action) {
+    match a {
+        Action::Fader(n) | Action::Bump(n) => num(ui, "Fader", n),
+        Action::Sub(n) => num(ui, "Sub", n),
+        Action::Macro(n) => num(ui, "Macro", n),
+        Action::Key(k) if k != "go_0" && k != "stop" => {
+            ui.label(RichText::new("Key name").color(DIM));
+            ui.add(egui::TextEdit::singleline(k).hint_text("e.g. clear_cmd, record, at").desired_width(200.0));
+            ui.end_row();
+        }
+        Action::Cmd(c) => {
+            ui.label(RichText::new("Command").color(DIM));
+            ui.add(egui::TextEdit::singleline(c).desired_width(240.0));
+            ui.end_row();
+        }
+        Action::Param { path, step } => {
+            ui.label(RichText::new("Parameter").color(DIM));
+            ui.horizontal(|ui| {
+                ui.add(egui::TextEdit::singleline(path).desired_width(120.0));
+                egui::ComboBox::from_id_salt("param_pick").width(30.0).selected_text("").show_ui(ui, |ui| {
+                    for p in COMMON_PARAMS {
+                        if ui.selectable_label(path == p, *p).clicked() {
+                            *path = p.to_string();
+                        }
+                    }
+                });
+            });
+            ui.end_row();
+            ui.label(RichText::new("Wheel").color(DIM));
+            ui.horizontal(|ui| {
+                if ui.selectable_label(*step >= 0.01, "Coarse").clicked() {
+                    *step = 0.015;
+                }
+                if ui.selectable_label(*step < 0.01, "Fine").clicked() {
+                    *step = 0.003;
+                }
+            });
+            ui.end_row();
+        }
+        Action::Osc { addr, args } => {
+            ui.label(RichText::new("OSC address").color(DIM));
+            ui.add(egui::TextEdit::singleline(addr).desired_width(240.0));
+            ui.end_row();
+            if !args.is_empty() {
+                ui.label(RichText::new("Arguments").color(DIM));
+                ui.label(RichText::new(format!("{args:?}")).monospace().color(FAINT));
+                ui.end_row();
+            }
+        }
+        _ => {}
+    }
+}
+
+fn colour_picker(ui: &mut Ui, id: &str, c: &mut Option<u8>) {
+    ui.horizontal(|ui| {
+        let (r, _) = ui.allocate_exact_size(egui::vec2(18.0, 18.0), egui::Sense::hover());
+        ui.painter().rect_filled(r, egui::CornerRadius::same(4), c.map(palette_color).unwrap_or(TRACK));
+        let text = match c {
+            None => "none".to_string(),
+            Some(v) => palette::NAMED.iter().find(|(_, x)| x == v).map(|(n, _)| n.to_string()).unwrap_or_else(|| v.to_string()),
+        };
+        egui::ComboBox::from_id_salt(id).width(140.0).selected_text(text).show_ui(ui, |ui| {
+            if ui.selectable_label(c.is_none(), "none").clicked() {
+                *c = None;
+            }
+            for (name, v) in palette::NAMED {
+                ui.horizontal(|ui| {
+                    let (r, _) = ui.allocate_exact_size(egui::vec2(12.0, 12.0), egui::Sense::hover());
+                    ui.painter().rect_filled(r, egui::CornerRadius::same(3), palette_color(*v));
+                    if ui.selectable_label(*c == Some(*v), *name).clicked() {
+                        *c = Some(*v);
+                    }
+                });
+            }
+        });
+        let mut v = c.unwrap_or(0) as i32;
+        if ui.add(egui::DragValue::new(&mut v).range(0..=127)).changed() {
+            *c = Some(v as u8);
+        }
+    });
+}
+
+fn options(app: &mut App, ui: &mut Ui) {
+    let mut calibrate_clicked = false;
+    let calibrating_now = app.calibrating;
+    let Some(m) = app.mapping.as_mut() else { return };
+    let app_calibrating = calibrating_now;
+    let before = format!("{:?}{:?}{:?}{:?}", m.file.behaviour, m.file.fader_bank, m.file.feedback, m.file.travel);
+    widgets::card(ui, "Mapping options", |ui| {
+        ui.label(RichText::new("Select a control on the left to edit it.").color(FAINT));
+        ui.add_space(8.0);
+        egui::Grid::new("opts").num_columns(2).spacing([14.0, 10.0]).show(ui, |ui| {
+            ui.label(RichText::new("Name").color(DIM));
+            ui.add(egui::TextEdit::singleline(&mut m.file.name).desired_width(220.0));
+            ui.end_row();
+            ui.label(RichText::new("Faders in Eos bank").color(DIM));
+            ui.add(egui::DragValue::new(&mut m.file.fader_bank.count).range(1..=100));
+            ui.end_row();
+            ui.label(RichText::new("Pickup tolerance").color(DIM));
+            ui.add(egui::Slider::new(&mut m.file.behaviour.pickup_tolerance, 0.005..=0.15).fixed_decimals(3));
+            ui.end_row();
+            ui.label(RichText::new("Motor resync after paging").color(DIM));
+            ui.add(egui::DragValue::new(&mut m.file.behaviour.page_sync_delay_ms).range(0..=2000).suffix(" ms"));
+            ui.end_row();
+            ui.label(RichText::new("Fader calibration").color(DIM));
+            ui.vertical(|ui| {
+                if ui.button(if app_calibrating { "✔  Done" } else { "Calibrate faders" }).clicked() {
+                    calibrate_clicked = true;
+                }
+                if app_calibrating {
+                    ui.label(RichText::new("Move each fader that misbehaves all the way down and all the way up, then press Done.").size(12.5).color(ACCENT));
+                }
+                let mut remove = None;
+                for (c, [lo, hi]) in &m.file.travel {
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(format!("{c}: {lo}-{hi}")).monospace().color(TEXT));
+                        if ui.small_button("Reset").clicked() {
+                            remove = Some(c.clone());
+                        }
+                    });
+                }
+                if let Some(c) = remove {
+                    m.file.travel.remove(&c);
+                }
+            });
+            ui.end_row();
+            ui.label(RichText::new("On quit").color(DIM));
+            ui.vertical(|ui| {
+                ui.checkbox(&mut m.file.behaviour.zero_motors_on_exit, "Move motor faders to zero");
+                ui.checkbox(&mut m.file.behaviour.zero_eos_faders_on_exit, "Also set Eos faders to zero (blacks them out)");
+            });
+            ui.end_row();
+        });
+    });
+    let after = format!("{:?}{:?}{:?}{:?}", m.file.behaviour, m.file.fader_bank, m.file.feedback, m.file.travel);
+    if before != after {
+        app.mapping_dirty = true;
+        app.push_mapping_live();
+    }
+    if calibrate_clicked {
+        if app.calibrating {
+            app.finish_calibration();
+        } else {
+            app.start_calibration();
+        }
+    }
+}

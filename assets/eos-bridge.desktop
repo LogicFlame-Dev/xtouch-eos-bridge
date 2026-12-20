@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Eos Bridge
+GenericName=Lighting Control Bridge
+Comment=Connect MIDI control surfaces to ETC Eos
+Exec=eos-bridge
+Icon=eos-bridge
+Terminal=false
+Categories=AudioVideo;Utility;
+StartupWMClass=eos-bridge

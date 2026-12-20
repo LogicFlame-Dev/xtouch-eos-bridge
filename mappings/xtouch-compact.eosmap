@@ -1,0 +1,227 @@
+# X-Touch Compact -> ETC Eos: default mapping.
+# Same layout as the original Node.js bridge.
+#
+# Controls: fader.1..9 (CC 1-9), fader.10 (CC 23), button.fader.1..9 (notes 40-48),
+# encoder.top.1..8 (CC 10-17), encoder.right.1..4 (CC 18-21), encoder.page (CC 22).
+# Layer B: fader.b.1..9 (CC 28-36), encoder.b.top.1..8 (CC 37-44),
+# encoder.b.right.1..4 (CC 45-48), button.b.fader.1..9 (notes 95-103).
+# Any other control can be used as note.N or cc.N.
+
+format = 1
+name = "X-Touch Compact - default"
+device = "xtouch-compact"
+
+[fader_bank]
+index = 1
+count = 10
+
+[behaviour]
+pickup_tolerance = 0.03
+page_sync_delay_ms = 200
+zero_eos_faders_on_exit = false
+zero_motors_on_exit = true
+
+[feedback]
+page_ring = "encoder.page"
+
+# --- Faders ------------------------------------------------------------------
+[[bind]]
+control = "fader.1..10"
+action = { fader = "1..10" }
+
+# --- Bumps (flash to full, restore on release) -------------------------------
+[[bind]]
+control = "button.fader.1..9"
+action = { bump = "1..9" }
+
+[[bind]]
+control = "note.13"
+label = "Encoder push"
+action = { bump = 10 }
+
+# --- Playback and paging -----------------------------------------------------
+[[bind]]
+control = "note.54"
+label = "GO"
+action = "go"
+
+[[bind]]
+control = "note.53"
+label = "STOP/BACK"
+action = "stop"
+
+[[bind]]
+control = "note.49"
+action = "bank_down"
+
+[[bind]]
+control = "note.50"
+action = "bank_up"
+
+# --- Pan / tilt (coarse + fine) ----------------------------------------------
+[[bind]]
+control = "encoder.right.1"
+action = { param = "pan", step = 0.015 }
+
+[[bind]]
+control = "encoder.right.2"
+action = { param = "tilt", step = 0.015 }
+
+[[bind]]
+control = "encoder.right.3"
+action = { param = "pan", step = 0.003 }
+
+[[bind]]
+control = "encoder.right.4"
+action = { param = "tilt", step = 0.003 }
+
+# --- Top row: only while fixtures are selected -------------------------------
+[[bind]]
+control = "encoder.top.1"
+action = { param = "zoom", step = 0.02 }
+when = "fixture_selected"
+
+[[bind]]
+control = "encoder.top.2"
+action = { param = "zoom", step = 0.005 }
+when = "fixture_selected"
+
+[[bind]]
+control = "encoder.top.3"
+action = { param = "hue", step = 0.02 }
+when = "fixture_selected"
+
+[[bind]]
+control = "encoder.top.4"
+action = { param = "hue", step = 0.005 }
+when = "fixture_selected"
+
+[[bind]]
+control = "encoder.top.5"
+action = { param = "sat", step = 0.02 }
+when = "fixture_selected"
+
+[[bind]]
+control = "encoder.top.6"
+action = { param = "sat", step = 0.005 }
+when = "fixture_selected"
+
+[[bind]]
+control = "encoder.top.7"
+action = { param = "cct", step = 0.02 }
+when = "fixture_selected"
+
+[[bind]]
+control = "encoder.top.8"
+action = { param = "cct", step = 0.005 }
+when = "fixture_selected"
+
+# =============================================================================
+# Layer B: the selected channels
+# Faders set the selection's levels and only act while your hand is on them,
+# so the faders moving by themselves on a layer change never touch Eos.
+# =============================================================================
+[[bind]]
+control = "fader.b.1"
+label = "Intensity"
+action = { param = "intens" }
+when = "fixture_selected"
+
+[[bind]]
+control = "fader.b.2"
+action = { param = "red" }
+when = "fixture_selected"
+
+[[bind]]
+control = "fader.b.3"
+action = { param = "green" }
+when = "fixture_selected"
+
+[[bind]]
+control = "fader.b.4"
+action = { param = "blue" }
+when = "fixture_selected"
+
+[[bind]]
+control = "fader.b.5"
+action = { param = "white" }
+when = "fixture_selected"
+
+[[bind]]
+control = "fader.b.6"
+action = { param = "amber" }
+when = "fixture_selected"
+
+[[bind]]
+control = "fader.b.7"
+action = { param = "zoom" }
+when = "fixture_selected"
+
+[[bind]]
+control = "fader.b.8"
+action = { param = "edge" }
+when = "fixture_selected"
+
+[[bind]]
+control = "fader.b.9"
+action = { param = "iris" }
+when = "fixture_selected"
+
+# --- Layer B encoders: wheels for movers -------------------------------------
+[[bind]]
+control = "encoder.b.top.1"
+label = "Colour wheel"
+action = { param = "color_wheel", step = 0.02 }
+when = "fixture_selected"
+
+[[bind]]
+control = "encoder.b.top.2"
+action = { param = "gobo", step = 0.02 }
+when = "fixture_selected"
+
+[[bind]]
+control = "encoder.b.top.3"
+action = { param = "gobo_rotate", step = 0.02 }
+when = "fixture_selected"
+
+[[bind]]
+control = "encoder.b.top.4"
+action = { param = "iris", step = 0.02 }
+when = "fixture_selected"
+
+[[bind]]
+control = "encoder.b.top.5"
+action = { param = "edge", step = 0.02 }
+when = "fixture_selected"
+
+[[bind]]
+control = "encoder.b.top.6"
+action = { param = "frost", step = 0.02 }
+when = "fixture_selected"
+
+[[bind]]
+control = "encoder.b.top.7"
+action = { param = "zoom", step = 0.02 }
+when = "fixture_selected"
+
+[[bind]]
+control = "encoder.b.top.8"
+action = { param = "intens", step = 0.02 }
+when = "fixture_selected"
+
+# Pan / tilt on layer B too.
+[[bind]]
+control = "encoder.b.right.1"
+action = { param = "pan", step = 0.015 }
+
+[[bind]]
+control = "encoder.b.right.2"
+action = { param = "tilt", step = 0.015 }
+
+[[bind]]
+control = "encoder.b.right.3"
+action = { param = "pan", step = 0.003 }
+
+[[bind]]
+control = "encoder.b.right.4"
+action = { param = "tilt", step = 0.003 }

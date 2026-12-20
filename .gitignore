@@ -131,3 +131,6 @@ dist
 
 
 config.js
+# Rust
+/target
+/dist

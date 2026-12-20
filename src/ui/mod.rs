@@ -1,0 +1,643 @@
+//! The desktop app (egui / eframe).
+
+mod about;
+mod live;
+mod mapping_view;
+mod setup;
+pub mod theme;
+mod widgets;
+
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use egui::{Color32, CornerRadius, RichText, Stroke};
+
+use crate::devices::{self, DeviceInfo};
+use crate::engine::{self, lock, BridgeConfig, BridgeHandle, Command, LogKind, Shared, Status};
+use crate::mapping::Mapping;
+use crate::midi;
+use crate::settings::{self, MappingSource, Settings};
+use theme::*;
+
+/// The app logo (also used for the window, taskbar and dock icon).
+pub const LOGO_PNG: &[u8] = include_bytes!("../../assets/icon-256.png");
+
+fn logo_icon() -> egui::IconData {
+    eframe::icon_data::from_png_bytes(LOGO_PNG).expect("embedded logo is a valid PNG")
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Tab {
+    Live,
+    Mapping,
+    Setup,
+    Log,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LearnTarget {
+    Existing(usize),
+    New,
+}
+
+pub struct App {
+    pub settings: Settings,
+    /// Settings the running bridge was started with.
+    running_settings: Option<Settings>,
+    status: Shared,
+    bridge: Option<BridgeHandle>,
+    pub tab: Tab,
+    pub devices: Vec<DeviceInfo>,
+    pub ports_in: Vec<String>,
+    pub ports_out: Vec<String>,
+    pub mapping_src: MappingSource,
+    pub mapping: Option<Mapping>,
+    pub mapping_error: Option<String>,
+    pub mapping_dirty: bool,
+    pub selected: Option<usize>,
+    pub learn: Option<LearnTarget>,
+    learn_since: Instant,
+    pub calibrating: bool,
+    pub save_as_name: String,
+    toast: Option<(String, Color32, Instant)>,
+    pub repaint: engine::Repaint,
+    /// Preview mode: animated fake data, no hardware or Eos needed.
+    demo: Option<Instant>,
+    pub logo: egui::TextureHandle,
+    pub show_about: bool,
+    pub scan: crate::discover::SharedScan,
+    pub scanned_once: bool,
+    pub manual_ip: bool,
+}
+
+impl App {
+    pub fn new(cc: &eframe::CreationContext<'_>, demo: bool) -> Self {
+        apply(&cc.egui_ctx);
+        let ctx = cc.egui_ctx.clone();
+        let repaint: engine::Repaint = Arc::new(move || ctx.request_repaint());
+        let mut app = Self {
+            settings: Settings::load(),
+            running_settings: None,
+            status: Arc::new(Mutex::new(Status::default())),
+            bridge: None,
+            tab: Tab::Live,
+            devices: devices::registry(),
+            ports_in: vec![],
+            ports_out: vec![],
+            mapping_src: MappingSource::BuiltIn("xtouch-compact"),
+            mapping: None,
+            mapping_error: None,
+            mapping_dirty: false,
+            selected: None,
+            learn: None,
+            learn_since: Instant::now(),
+            calibrating: false,
+            save_as_name: String::new(),
+            toast: None,
+            repaint,
+            demo: None,
+            logo: {
+                let icon = logo_icon();
+                let img = egui::ColorImage::from_rgba_unmultiplied([icon.width as usize, icon.height as usize], &icon.rgba);
+                cc.egui_ctx.load_texture("logo", img, egui::TextureOptions::LINEAR)
+            },
+            show_about: false,
+            scan: Default::default(),
+            scanned_once: false,
+            manual_ip: false,
+        };
+        if demo {
+            app.start_demo();
+            return app;
+        }
+        app.refresh_ports();
+        if app.device().is_none() {
+            app.auto_detect();
+        }
+        app.fill_missing_ports();
+        app.load_mapping();
+        if app.settings.autostart && app.ready().is_ok() {
+            app.start();
+        }
+        if app.device().is_none() {
+            app.tab = Tab::Setup;
+        }
+        app
+    }
+
+    pub fn device(&self) -> Option<DeviceInfo> {
+        settings::device_from(&self.settings)
+    }
+
+    pub fn is_running(&self) -> bool {
+        self.demo.is_some() || self.bridge.as_ref().is_some_and(|b| !b.is_finished())
+    }
+
+    fn start_demo(&mut self) {
+        self.settings.device = Some("xtouch-compact".into());
+        self.settings.midi_in = Some("X-TOUCH COMPACT (demo)".into());
+        self.settings.midi_out = self.settings.midi_in.clone();
+        self.load_mapping();
+        self.demo = Some(Instant::now());
+        let mut st = lock(&self.status);
+        st.running = true;
+        st.device_name = "Behringer X-Touch Compact".into();
+        st.eos_target = "10.101.100.101:8082".into();
+        st.faders = vec![Default::default(); 10];
+        st.page = 2;
+        for (i, t) in ["Starting demo mode", "OSC: sending to 10.101.100.101:8082, listening on 8081", "Eos is talking to us", "Selection: 4 channel(s)", "Fader page 2", "Bump 3 on (was 40%)", "Bump 3 off, back to 40%", "Key go_0"].iter().enumerate() {
+            st.push_log(if i < 3 { LogKind::Info } else { LogKind::Event }, *t);
+        }
+    }
+
+    fn tick_demo(&mut self, started: Instant) {
+        let t = started.elapsed().as_secs_f32();
+        let mut st = lock(&self.status);
+        let now = Instant::now();
+        st.eos_last_rx = Some(now);
+        st.selected = 4;
+        st.osc_tx = (t * 37.0) as u64;
+        st.osc_rx = (t * 52.0) as u64;
+        let levels = [0.85, 0.62, 1.0, 0.4, 0.0, 0.73, 0.55, 0.3, 0.92, 0.15];
+        for (i, f) in st.faders.iter_mut().enumerate() {
+            let wobble = ((t * 0.6 + i as f32 * 0.9).sin() * 0.05).max(-levels[i]);
+            f.level = (levels[i] + if i == 1 || i == 6 { wobble } else { 0.0 }).clamp(0.0, 1.0);
+            f.bumped = i == 2;
+            f.waiting_pickup = i == 7;
+            if i == 6 {
+                f.touched = Some(now);
+            }
+        }
+        let p = |x: f32| (x.sin() * 0.5 + 0.5).clamp(0.0, 1.0);
+        for (k, v) in [("pan", 0.42 + 0.1 * (t * 0.5).sin()), ("tilt", 0.67), ("zoom", 0.35), ("color/hue", p(t * 0.2)), ("color/sat", 0.8), ("ctc", 0.55)] {
+            st.params.insert(k.into(), v);
+        }
+        st.cue_active = crate::eos::parse_cue_text("1/12 Act 1 Sunrise 5.0 100%");
+        st.cue_pending = crate::eos::parse_cue_text("1/13 Storm builds 8.0");
+        st.cue_progress = Some(((t * 0.15) % 1.2).min(1.0));
+        for (k, v) in [("pan", format!("{:.1}", -40.0 + 30.0 * (t * 0.5).sin())), ("tilt", "62.0".into()), ("zoom", "24".into()), ("color/hue", format!("{:.0}", p(t * 0.2) * 360.0)), ("color/sat", "80".into()), ("ctc", "3200".into())] {
+            st.param_text.insert(k.into(), v);
+        }
+        if st.activity.is_empty() || ((t * 10.0) as u32).is_multiple_of(25) {
+            let controls = ["fader.7", "encoder.right.1", "button.fader.3", "note.54", "encoder.top.3", "note.50"];
+            let c = controls[(t as usize / 2) % controls.len()];
+            st.activity.insert(c.into(), now);
+            let kind = if c.starts_with("fader") { crate::devices::EventKind::Absolute(0.55) } else if c.starts_with("encoder") { crate::devices::EventKind::Encoder(65) } else { crate::devices::EventKind::Press };
+            st.last_control = Some((crate::devices::ControlEvent { control: c.into(), kind }, now));
+        }
+        for c in ["fader.2", "note.53", "encoder.right.2", "note.13"] {
+            st.activity.entry(c.into()).or_insert(now - Duration::from_secs(5));
+        }
+    }
+
+    pub fn toast(&mut self, text: impl Into<String>, color: Color32) {
+        self.toast = Some((text.into(), color, Instant::now()));
+    }
+
+    pub fn refresh_ports(&mut self) {
+        self.ports_in = midi::input_names();
+        self.ports_out = midi::output_names();
+    }
+
+    pub fn auto_detect(&mut self) {
+        if let Some(i) = midi::detect(&self.ports_in, &self.devices) {
+            let d = &self.devices[i];
+            self.settings.device = Some(d.id.to_string());
+            self.settings.midi_in = midi::best_port(&self.ports_in, d);
+            self.settings.midi_out = midi::best_port(&self.ports_out, d);
+            let name = d.name;
+            self.toast(format!("Found {name}"), GREEN);
+            self.load_mapping();
+            self.save_settings();
+        }
+    }
+
+    pub fn fill_missing_ports(&mut self) {
+        let Some(d) = self.device() else { return };
+        let missing = |p: &Option<String>, list: &[String]| p.as_ref().is_none_or(|p| !list.contains(p));
+        if missing(&self.settings.midi_in, &self.ports_in) {
+            if let Some(p) = midi::best_port(&self.ports_in, &d) {
+                self.settings.midi_in = Some(p);
+            }
+        }
+        if missing(&self.settings.midi_out, &self.ports_out) {
+            if let Some(p) = midi::best_port(&self.ports_out, &d) {
+                self.settings.midi_out = Some(p);
+            }
+        }
+    }
+
+    pub fn save_settings(&mut self) {
+        if self.demo.is_some() {
+            return; // never overwrite real settings with demo values
+        }
+        if let Err(e) = self.settings.save() {
+            self.toast(format!("Couldn't save settings: {e}"), RED);
+        }
+    }
+
+    /// Load the mapping named in settings (or the device default).
+    pub fn load_mapping(&mut self) {
+        self.selected = None;
+        self.mapping_dirty = false;
+        let Some(d) = self.device() else {
+            self.mapping = None;
+            return;
+        };
+        self.mapping_src = settings::resolve_source(&self.settings, &d);
+        match settings::load_mapping(&self.mapping_src, &d) {
+            Ok(m) => {
+                self.mapping = Some(m);
+                self.mapping_error = None;
+                self.push_mapping_live();
+            }
+            Err(e) => {
+                self.mapping = None;
+                self.mapping_error = Some(format!("{e:#}"));
+            }
+        }
+    }
+
+    /// Send the in-memory mapping to the running bridge.
+    pub fn push_mapping_live(&mut self) {
+        if let (Some(b), Some(m)) = (&self.bridge, &self.mapping) {
+            b.send(Command::ReloadMapping(m.clone()));
+        }
+    }
+
+    /// Why the bridge can't start yet, if it can't.
+    pub fn ready(&self) -> Result<(), String> {
+        if self.device().is_none() {
+            return Err("Choose your hardware in Setup".into());
+        }
+        match &self.settings.midi_in {
+            Some(p) if self.ports_in.contains(p) => {}
+            _ => return Err("Choose the MIDI input in Setup (is the surface plugged in?)".into()),
+        }
+        match &self.settings.midi_out {
+            Some(p) if self.ports_out.contains(p) => {}
+            _ => return Err("Choose the MIDI output in Setup".into()),
+        }
+        if self.mapping.is_none() {
+            return Err("Fix the mapping errors first".into());
+        }
+        Ok(())
+    }
+
+    pub fn start(&mut self) {
+        self.refresh_ports();
+        if let Err(e) = self.ready() {
+            self.toast(e, RED);
+            return;
+        }
+        self.stop();
+        let device = self.device().unwrap();
+        let cfg = BridgeConfig {
+            device: device.id,
+            midi_in: self.settings.midi_in.clone().unwrap(),
+            midi_out: self.settings.midi_out.clone().unwrap(),
+            eos: self.settings.eos.clone(),
+            mapping: self.mapping.clone().unwrap(),
+        };
+        {
+            let mut st = lock(&self.status);
+            st.learn = false;
+            st.quit_requested = false;
+        }
+        self.learn = None;
+        self.bridge = Some(engine::start(cfg, self.status.clone(), self.repaint.clone()));
+        self.running_settings = Some(self.settings.clone());
+        self.save_settings();
+    }
+
+    pub fn stop(&mut self) {
+        if self.demo.take().is_some() {
+            lock(&self.status).running = false;
+        }
+        if let Some(mut b) = self.bridge.take() {
+            b.stop();
+        }
+        self.running_settings = None;
+    }
+
+    /// Settings changed since start that only take effect after a restart.
+    pub fn needs_restart(&self) -> bool {
+        match &self.running_settings {
+            Some(r) if self.is_running() => {
+                r.eos != self.settings.eos
+                    || r.device != self.settings.device
+                    || r.midi_in != self.settings.midi_in
+                    || r.midi_out != self.settings.midi_out
+            }
+            _ => false,
+        }
+    }
+
+    pub fn begin_learn(&mut self, target: LearnTarget) {
+        if !self.is_running() {
+            self.toast("Start the bridge first so the app can hear your surface", ACCENT);
+            return;
+        }
+        self.learn = Some(target);
+        self.learn_since = Instant::now();
+        lock(&self.status).learn = true;
+    }
+
+    pub fn start_calibration(&mut self) {
+        if !self.is_running() {
+            self.toast("Start the bridge first so the app can hear your faders", ACCENT);
+            return;
+        }
+        self.cancel_learn();
+        self.calibrating = true;
+        let mut st = lock(&self.status);
+        st.raw_seen.clear();
+        st.learn = true; // don't send calibration moves to Eos
+    }
+
+    pub fn finish_calibration(&mut self) {
+        self.calibrating = false;
+        let seen = {
+            let mut st = lock(&self.status);
+            st.learn = false;
+            std::mem::take(&mut st.raw_seen)
+        };
+        let Some(m) = self.mapping.as_mut() else { return };
+        let motor_faders: Vec<String> = m
+            .bindings
+            .iter()
+            .filter(|b| matches!(b.action, crate::mapping::Action::Fader(_)))
+            .map(|b| b.control.clone())
+            .collect();
+        let mut done = vec![];
+        for (control, (lo, hi)) in seen {
+            if motor_faders.contains(&control) && hi.saturating_sub(lo) >= 40 {
+                if lo <= 1 && hi >= 126 {
+                    m.file.travel.remove(&control); // full range: no correction needed
+                } else {
+                    m.file.travel.insert(control.clone(), [lo, hi]);
+                }
+                done.push(format!("{control} {lo}-{hi}"));
+            }
+        }
+        if done.is_empty() {
+            self.toast("Didn't see a full fader move. Try again, moving each fader end to end.", RED);
+            return;
+        }
+        done.sort();
+        self.mapping_dirty = true;
+        self.push_mapping_live();
+        self.toast(format!("Calibrated {}. Save the mapping to keep it.", done.join(", ")), GREEN);
+    }
+
+    pub fn cancel_learn(&mut self) {
+        self.learn = None;
+        lock(&self.status).learn = false;
+    }
+
+    fn poll_learn(&mut self, st: &Status) {
+        let Some(target) = self.learn else { return };
+        let Some((ev, at)) = &st.last_control else { return };
+        if *at <= self.learn_since {
+            return;
+        }
+        let ev = ev.clone();
+        self.cancel_learn();
+        mapping_view::apply_learned(self, target, ev);
+    }
+
+    fn top_bar(&mut self, ui: &mut egui::Ui, st: &Status) {
+        ui.horizontal(|ui| {
+            ui.add_space(4.0);
+            // Logo
+            let logo = ui.add(egui::Image::new(&self.logo).fit_to_exact_size(egui::vec2(32.0, 32.0)).sense(egui::Sense::click()));
+            if logo.on_hover_text("About Eos Bridge").clicked() {
+                self.show_about = true;
+            }
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = 0.0;
+                ui.label(RichText::new("EOS BRIDGE").size(17.0).strong().color(TEXT));
+                ui.label(RichText::new("by LogicFlame").size(10.5).color(DIM));
+            });
+            ui.add_space(18.0);
+
+            let running = self.is_running();
+            let (eos_col, eos_txt) = if !running {
+                (FAINT, "Eos")
+            } else if st.eos_online() {
+                (GREEN, "Eos online")
+            } else {
+                (RED, "Eos offline")
+            };
+            let target = if st.eos_target.is_empty() {
+                format!("{}:{}", self.settings.eos.host, self.settings.eos.send_port)
+            } else {
+                st.eos_target.clone()
+            };
+            widgets::pill(ui, eos_col, eos_txt, &target, running && st.eos_online());
+
+            let dev = self.device().map(|d| d.name).unwrap_or("No surface");
+            let (sc, stxt) = if running && st.running {
+                (GREEN, "Connected")
+            } else if st.error.is_some() {
+                (RED, "Error")
+            } else {
+                (FAINT, "Idle")
+            };
+            widgets::pill(ui, sc, dev, stxt, false);
+
+            if running {
+                widgets::pill(ui, ACCENT, &format!("Page {}", st.page), "", false);
+                let sel = if st.selected > 0 { BLUE } else { FAINT };
+                widgets::pill(ui, sel, &format!("{} selected", st.selected), "", false);
+            }
+
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.add_space(6.0);
+                if running {
+                    if widgets::big_button(ui, "■  STOP", RED).clicked() {
+                        self.stop();
+                    }
+                } else if widgets::big_button(ui, "▶  START", GREEN).clicked() {
+                    self.start();
+                }
+                if self.needs_restart() && widgets::big_button(ui, "⟳  RESTART", ACCENT).clicked() {
+                    self.start();
+                }
+            });
+        });
+    }
+
+    fn nav(&mut self, ui: &mut egui::Ui) {
+        ui.add_space(14.0);
+        let items = [
+            (Tab::Live, "◉", "Live"),
+            (Tab::Mapping, "⊞", "Mapping"),
+            (Tab::Setup, "⚙", "Setup"),
+            (Tab::Log, "☰", "Log"),
+        ];
+        for (tab, icon, name) in items {
+            let selected = self.tab == tab;
+            let (rect, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 40.0), egui::Sense::click());
+            let p = ui.painter();
+            if selected {
+                p.rect_filled(rect, CornerRadius::same(10), CARD_HI);
+                p.rect_filled(
+                    egui::Rect::from_min_size(rect.left_top() + egui::vec2(0.0, 9.0), egui::vec2(3.0, 22.0)),
+                    CornerRadius::same(2),
+                    ACCENT,
+                );
+            } else if resp.hovered() {
+                p.rect_filled(rect, CornerRadius::same(10), CARD);
+            }
+            let col = if selected { TEXT } else { DIM };
+            p.text(rect.left_center() + egui::vec2(18.0, 0.0), egui::Align2::LEFT_CENTER, icon, egui::FontId::proportional(16.0), if selected { ACCENT } else { col });
+            p.text(rect.left_center() + egui::vec2(44.0, 0.0), egui::Align2::LEFT_CENTER, name, egui::FontId::proportional(15.0), col);
+            if resp.clicked() {
+                self.tab = tab;
+            }
+            ui.add_space(4.0);
+        }
+        ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
+            ui.add_space(12.0);
+            let (rect, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 40.0), egui::Sense::click());
+            let p = ui.painter();
+            if resp.hovered() {
+                p.rect_filled(rect, CornerRadius::same(10), CARD);
+            }
+            p.text(rect.left_center() + egui::vec2(18.0, 0.0), egui::Align2::LEFT_CENTER, "ⓘ", egui::FontId::proportional(16.0), DIM);
+            p.text(rect.left_center() + egui::vec2(44.0, 0.0), egui::Align2::LEFT_CENTER, "About", egui::FontId::proportional(15.0), DIM);
+            if resp.clicked() {
+                self.show_about = true;
+            }
+        });
+    }
+
+    fn footer(&self, ui: &mut egui::Ui, st: &Status) {
+        ui.horizontal(|ui| {
+            let small = |t: String| RichText::new(t).size(11.5).color(FAINT);
+            ui.label(small(format!("OSC out {}  ·  in {}", st.osc_tx, st.osc_rx)));
+            ui.label(small(format!("Mapping: {}", self.mapping_src.label())));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.label(small(format!("v{}", env!("CARGO_PKG_VERSION"))));
+            });
+        });
+    }
+
+    fn log_view(&self, ui: &mut egui::Ui, st: &Status) {
+        widgets::screen_title(ui, "Log", "Everything the bridge has done this session.");
+        widgets::card(ui, "", |ui| {
+            egui::ScrollArea::vertical().stick_to_bottom(true).auto_shrink([false, false]).show(ui, |ui| {
+                for l in &st.log {
+                    let col = match l.kind {
+                        LogKind::Info => TEXT,
+                        LogKind::Event => DIM,
+                        LogKind::Warn => ACCENT,
+                        LogKind::Error => RED,
+                    };
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(&l.time).monospace().color(FAINT));
+                        ui.label(RichText::new(&l.text).monospace().color(col));
+                    });
+                }
+            });
+        });
+    }
+}
+
+impl eframe::App for App {
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        if let Some(started) = self.demo {
+            self.tick_demo(started);
+            ui.ctx().request_repaint_after(Duration::from_millis(33));
+        }
+        let st = lock(&self.status).clone();
+        if st.quit_requested {
+            ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+        }
+        if self.bridge.is_some() && self.bridge.as_ref().is_some_and(|b| b.is_finished()) {
+            // Bridge stopped on its own (error or MIDI unplugged).
+            self.bridge = None;
+            self.running_settings = None;
+            if let Some(e) = &st.error {
+                let e = e.clone();
+                self.toast(e, RED);
+            }
+        }
+        self.poll_learn(&st);
+        if self.learn.is_some() && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+            self.cancel_learn();
+        }
+        // Keep "Eos online" fresh even when nothing else changes.
+        ui.ctx().request_repaint_after(Duration::from_millis(500));
+
+        egui::Panel::top("top")
+            .frame(egui::Frame::new().fill(PANEL).inner_margin(egui::Margin::symmetric(14, 12)))
+            .show_separator_line(false)
+            .show(ui, |ui| self.top_bar(ui, &st));
+        egui::Panel::bottom("footer")
+            .frame(egui::Frame::new().fill(PANEL).inner_margin(egui::Margin::symmetric(14, 6)))
+            .show_separator_line(false)
+            .show(ui, |ui| self.footer(ui, &st));
+        egui::Panel::left("nav")
+            .exact_size(170.0)
+            .resizable(false)
+            .frame(egui::Frame::new().fill(PANEL).inner_margin(egui::Margin::symmetric(10, 0)))
+            .show_separator_line(false)
+            .show(ui, |ui| self.nav(ui));
+        egui::CentralPanel::default()
+            .frame(egui::Frame::new().fill(BG).inner_margin(egui::Margin::same(22)))
+            .show(ui, |ui| match self.tab {
+                Tab::Live => live::show(self, ui, &st),
+                Tab::Mapping => mapping_view::show(self, ui, &st),
+                Tab::Setup => setup::show(self, ui),
+                Tab::Log => self.log_view(ui, &st),
+            });
+
+        if self.show_about {
+            about::show(self, ui.ctx());
+        }
+
+        // Toast
+        if let Some((text, col, at)) = self.toast.clone() {
+            let age = at.elapsed().as_secs_f32();
+            if age > 4.0 {
+                self.toast = None;
+            } else {
+                let alpha = (4.0 - age).min(1.0);
+                egui::Area::new(egui::Id::unique("toast"))
+                    .anchor(egui::Align2::CENTER_BOTTOM, egui::vec2(0.0, -48.0))
+                    .show(ui.ctx(), |ui| {
+                        egui::Frame::new()
+                            .fill(CARD_HI.gamma_multiply(alpha))
+                            .stroke(Stroke::new(1.0, col.gamma_multiply(alpha)))
+                            .corner_radius(CornerRadius::same(10))
+                            .inner_margin(egui::Margin::symmetric(16, 10))
+                            .show(ui, |ui| ui.label(RichText::new(text).color(TEXT.gamma_multiply(alpha))));
+                    });
+                ui.ctx().request_repaint();
+            }
+        }
+    }
+}
+
+impl Drop for App {
+    fn drop(&mut self) {
+        // Runs the safe-shutdown sequence (motors to zero) before the window closes.
+        self.stop();
+    }
+}
+
+pub fn run(demo: bool) -> eframe::Result {
+    let options = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_title("Eos Bridge")
+            .with_inner_size([1240.0, 820.0])
+            .with_min_inner_size([980.0, 640.0])
+            .with_icon(Arc::new(logo_icon()))
+            // Linux: Wayland takes the icon from the .desktop file with this name (see desktop_entry.rs).
+            .with_app_id("eos-bridge"), // must match desktop_entry::APP_ID
+        ..Default::default()
+    };
+    eframe::run_native("Eos Bridge", options, Box::new(move |cc| Ok(Box::new(App::new(cc, demo)))))
+}

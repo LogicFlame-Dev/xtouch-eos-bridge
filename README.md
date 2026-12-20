@@ -1,157 +1,138 @@
-# X-Touch Compact → ETC Eos OSC Bridge
+# Eos Bridge (Rust)
 
-[![GitHub release](https://img.shields.io/github/v/release/LogicFlame-Dev/xtouch-eos-bridge)](https://github.com/LogicFlame-Dev/xtouch-eos-bridge/releases)
-![Node.js](https://img.shields.io/badge/node-%3E%3D20.0.0-brightgreen)
-[![License](https://img.shields.io/github/license/LogicFlame-Dev/xtouch-eos-bridge)](LICENSE)
-[![Stars](https://img.shields.io/github/stars/LogicFlame-Dev/xtouch-eos-bridge?style=social)](https://github.com/LogicFlame-Dev/xtouch-eos-bridge/stargazers)
+A desktop app that connects MIDI control surfaces to ETC Eos over OSC. It is the Rust rewrite of the original Node.js X-Touch bridge (still available on the `main` branch).
 
-This project links a **Behringer X-Touch Compact** to ETC Eos consoles over **OSC**, giving you motorised fader control, encoder mapping for pan/tilt, bump buttons, and playback integration.  
-Developed by [**LogicFlameDevelopment**](https://logicflame.dev).
+Supported surfaces:
 
----
+- **Behringer X-Touch Compact**: same behaviour as the Node version
+- **Novation Launchpad MK2, X, Mini MK3 and Pro MK3**: starter mapping. The SysEx and button layout come from Novation's docs and haven't been tested on hardware yet.
+- **Akai Fire**: coming soon
 
-## ✨ Features
+## What it does
 
-- **10 faders total**  
-  - 9 motorised faders on the X-Touch  
-  - Fader 10 mapped to the encoder push (note 13)  
-  - Pickup mode prevents snapping when physical position differs from Eos  
-  - Faders sync back when values are changed directly in Eos  
+- 10 Eos faders (motorised faders 1–9 plus "fader 10" on CC 23), with pickup so faders without motors don't jump
+- Motors follow changes made on the console. Late echoes from Eos are ignored while you're holding a fader, so the motor doesn't fight your hand.
+- Bump buttons flash a fader to full and restore it on release, even if Eos echoes the full level back in the meantime
+- Fader paging, with the page shown on the encoder LED ring
+- Coarse and fine pan/tilt, plus zoom, hue, saturation and CCT on the top row (top row only while fixtures are selected)
+- GO, STOP/BACK, subs, macros, any Eos key, command-line text or raw OSC
+- **Safe quit:** motor faders go to zero. Eos faders are left alone unless you turn on "Also set Eos faders to zero" under Mapping options.
 
-- **Bump buttons**  
-  - Notes **40–48** bump faders 1–9  
-  - **Note 13** bumps fader 10  
+## Using the app
 
-- **Encoders**  
-  - **CC 18**: Pan (coarse)  
-  - **CC 19**: Tilt (coarse)  
-  - **CC 20**: Pan (fine)  
-  - **CC 21**: Tilt (fine)  
-  - Encoders initialise to midpoint (0.5) on fixture selection and resync with Eos in the background  
+Run `eos-bridge` (on Windows, `eos-bridge.exe`).
 
-- **Playback**  
-  - **Note 54**: GO  
-  - **Note 53**: STOP/BACK  
+- **Setup:** pick your surface and MIDI ports (or press *Auto-detect*), then enter the Eos IP and ports. Everything saves automatically.
+- **Live:** shows fader strips, the selection and its parameters, surface activity, and Eos online/offline status.
+- **Mapping:** click a control to change what it does. To add a control, press **Learn new** and touch it on the surface. Edits apply immediately. Use *Save as* to keep them as a named mapping, for example one per show.
+- **Log:** everything the bridge has done this session.
 
-- **Fader bank paging**  
-  - **Note 49**: Bank down  
-  - **Note 50**: Bank up  
-  - Fader page LEDs update correctly  
+**Connecting to Eos.** With **TCP**, enter the console's IP and you're done.
 
-- **Shutdown safety**  
-  - On `SIGINT`/`SIGTERM`, all faders reset to 0 before exit  
+With **UDP** (the Node version's method), go to **Setup > System > Show Control > OSC** in Eos, turn on OSC RX and TX, and set:
 
----
+- OSC RX port: `8082`
+- OSC TX port: `8081`
+- OSC TX IP: the computer running the bridge (`127.0.0.1` if it's the same machine)
 
-## 📂 Project Structure
+### Running on another computer (remote)
+
+The bridge doesn't have to run on the Eos machine. A Linux, Windows or Mac machine on the same network works too. Pick **TCP (remote)** in Setup and enter the console's IP.
+
+The bridge connects to Eos's built-in OSC TCP server on port 3032, and Eos sends its updates back over that same connection. That means you don't have to set an OSC TX IP in Eos, and you don't need to open any firewall ports on the bridge computer. If you use TCP SLIP (port 3037) instead, turn on *Third Party OSC* under Setup > Device Settings > Network > Interface Protocols (in the Shell before Eos 3.3). [ETC: TCP port for OSC](https://support.etcconnect.com/ETC/Consoles/Eos_Family/Software_and_Programming/TCP_port_for_OSC_communication_with_Eos_Software)
+
+UDP mode also works remotely. In that case Eos's OSC TX IP must be the bridge computer's IP (Setup shows it, with a Copy button), and UDP 8081 must be allowed through that computer's firewall.
+
+On Linux the MIDI ports are ALSA ports. To build from source you need `libasound2-dev` (Debian/Ubuntu) or `alsa-lib-devel` (Fedora).
+
+Command-line options:
 
 ```text
-.
-├── xtouch.js               # Main entry point
-├── config.js               # MIDI and Eos connection settings
-├── functions/
-│   └── osc.js              # OSC transport + helpers (faders, pan/tilt)
-├── handlers/
-│   ├── midiCC.js           # Handles fader + encoder CC events
-│   └── midiNote.js         # Handles bump buttons + GO/STOP/paging
-├── eos/
-│   ├── state.js            # Tracks current fader levels, bumps, page
-│   └── updateAllFaders.js  # Refresh motorised faders from Eos
-├── midi/
-│   ├── index.js            # MIDI input/output setup
-│   └── led.js              # LED helpers for page indication
-└── logger.js               # Logging helper
+eos-bridge --demo              preview the UI with animated sample data (no hardware needed)
+eos-bridge --headless          run with saved settings and no window (Ctrl+C quits safely)
+eos-bridge --list-ports        list MIDI ports and supported surfaces
+eos-bridge --export-mapping xtouch-compact my-show.eosmap
 ```
 
----
+Settings and mappings are stored in:
 
-## ⚙️ How It Works
+- Windows: `%APPDATA%\LogicFlame\Eos Bridge\config\`
+- macOS: `~/Library/Application Support/dev.LogicFlame.Eos-Bridge/`
 
-- **OSC (`functions/osc.js`)**
-  - Opens UDP port 8081 (RX) and talks to Eos on 8082 (TX)
-  - Subscribes with `/eos/subscribe` so Eos pushes updates
-  - Exposes helpers:
-    - `setFaderVal(page, fader, value)`
-    - `getFaderValue(fader, callback)`
-    - `setPanValue(value) / getPanValue(callback)`
-    - `setTiltValue(value) / getTiltValue(callback)`
-    - `eosGo()`, `eosStopBack()`, `eosFaderBankUp()`, `eosFaderBankDown()`
-  - Tracks last known pan/tilt to make encoder deltas smooth
+## Mapping files (`.eosmap`)
 
-- **MIDI CC Handling (`handlers/midiCC.js`)**
-  - Faders (CC 1–9, 23 → fader 10) with pickup logic
-  - Encoders (18–21) mapped to coarse/fine pan & tilt
-  - Resets encoder state on fixture change
+A mapping file is TOML. You can edit it in the app or by hand. Ranges like `fader.1..10` expand to one binding per control.
 
-- **MIDI Note Handling (`handlers/midiNote.js`)**
-  - Bump buttons (notes 40–48) trigger fader flash
-  - Note 13 handles fader 10 bump
-  - Playback control (GO/STOP) and fader paging
-  - On bump release, restores fader to previous level
+```toml
+format = 1
+name = "My show"
+device = "xtouch-compact"
 
----
+[[bind]]
+control = "fader.1..10"
+action = { fader = "1..10" }
 
-## 🚀 Setup & Usage
+[[bind]]
+control = "note.54"
+action = "go"
 
-1. **Hardware**
-   - Connect X-Touch Compact via USB
-   - Ensure motorised fader mode is enabled on the X-Touch
+[[bind]]
+control = "encoder.top.1"
+action = { param = "zoom", step = 0.02 }
+when = "fixture_selected"
 
-2. **Eos Setup**
-   - Enable OSC in **Setup > Show Control > OSC**
-   - Configure:
-     - OSC RX Port: `8082`
-     - OSC TX Port: `8081`
+[[bind]]
+control = "pad.1.1"            # Launchpad
+action = { macro = 5 }
+color = "green"
+color_active = "white"
+```
 
-3. **Config**
-   - Edit `config.js` to set:
-     - `midi.inputName` / `midi.outputName` to match your X-Touch
-     - `eos.host` (usually console IP)
-     - `eos.port` (default `8082`)
+Available actions:
 
-4. **Run**
-   ```bash
-   npm install
-   node .
-   ```
+- `"go"`, `"stop"`, `"bank_up"`, `"bank_down"`
+- `{ fader = N }` and `{ bump = N }`
+- `{ key = "name" }` (any Eos key)
+- `{ param = "pan", step = 0.015 }`
+- `{ sub = N }` and `{ macro = N }`
+- `{ cmd = "Chan 1 Full Enter" }`
+- `{ osc = "/eos/...", args = [...] }`
 
-5. **Test**
-   - Move a fader → Eos fader follows  
-   - Move an encoder → Pan/Tilt changes  
-   - Press GO/STOP → Eos reacts  
-   - Change fader in Eos → motor moves on X-Touch  
+Any control the app doesn't name can be used as `cc.N` or `note.N`. See `mappings/` for the built-in defaults.
 
----
+## Installing
 
-## 🛠 Roadmap
+- **Windows:** run `cargo build --release`. `target/release/eos-bridge.exe` has the logo built in, so it shows in Explorer and on the taskbar. Pin it to Start or the taskbar like any other app.
+- **Linux:** run `./assets/install-linux.sh`. It builds the app, installs it to `~/.local/bin`, and adds the icon and a menu entry. The taskbar and dock need the menu entry to show the logo, especially on Wayland.
+- **macOS:** run `cargo install cargo-bundle`, then `cargo bundle --release`. That produces `target/release/bundle/osx/Eos Bridge.app` with the logo. Drag it to Applications.
 
-- Fixture selection feedback → automatically reset encoders to midpoint  
-- Smarter sync between Eos and X-Touch for faders  
-- Additional encoder mappings (intensity, color wheels, custom params)  
-- JSON-configurable mapping for different surfaces  
+The logo lives in `assets/` as PNGs and `icon.ico`.
 
----
+## Building
 
-## 🧑‍💻 Credits
+You need Rust from <https://rustup.rs>. Then:
 
-Built for ETC Eos integration with Behringer X-Touch Compact.  
-Developed by [**LogicFlameDevelopment**](https://logicflame.dev).  
+```bash
+cargo run --release            # build and start the app
+cargo test                     # run the tests
+```
 
-Uses:
-- [`osc`](https://www.npmjs.com/package/osc) for Open Sound Control  
-- [`midi`](https://www.npmjs.com/package/midi) for MIDI I/O  
+To get automatic builds, move `ci/rust-build.yml` to `.github/workflows/`. After that, every push to `rust-rewrite` builds Windows, macOS and Linux binaries. You can download them from the workflow run on GitHub.
 
----
+## Code layout
 
-## ⚠️ Troubleshooting
+```text
+src/
+  main.rs            CLI flags, headless mode
+  ui/about.rs        About dialog
+  engine.rs          all bridge behaviour (pickup, motors, bumps, paging, encoders) + runner
+  eos.rs             OSC over UDP: commands and parsing of what Eos sends back
+  mapping.rs         .eosmap format: parsing, ranges, validation, saving
+  settings.rs        app settings and where files live
+  midi.rs            MIDI ports (midir: WinMM / CoreMIDI / ALSA)
+  devices/           one driver per surface family
+  ui/                the egui app (theme, widgets, Live / Mapping / Setup screens)
+mappings/            built-in default mappings
+```
 
-- **Faders don’t move with Eos**  
-  - Check Eos OSC TX port = 8081  
-  - Ensure `/eos/subscribe` messages are being received  
-
-- **Encoders snap or stop at edges**  
-  - Confirm encoders reset on fixture selection  
-  - Check pan/tilt values are being cached (`lastParam`)  
-
-- **Bump buttons one off**  
-  - Note 40 → fader 1, Note 48 → fader 9, Note 13 → fader 10
+To add a surface, write a driver in `devices/` (most surfaces only need a table of named controls; see `xtouch_compact.rs`), add a default mapping, and register it in `devices/mod.rs`.
