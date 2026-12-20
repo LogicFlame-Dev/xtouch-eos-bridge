@@ -1,0 +1,60 @@
+# Launchpad (MK2 / X / Mini MK3 / Pro MK3) -> ETC Eos: starter mapping.
+#
+# Controls: pad.<row>.<col> (row 1 = bottom), button.top.1..8, button.side.1..8 (top to bottom).
+# Colours: a palette number 0-127 or a name (red, green, amber, blue, white, ...).
+
+format = 1
+name = "Launchpad - starter"
+device = "launchpad-mk2"
+
+[fader_bank]
+index = 1
+count = 10
+
+[behaviour]
+zero_eos_faders_on_exit = false
+
+# Bottom row: bump faders 1-8
+[[bind]]
+control = "pad.1.1..8"
+action = { bump = "1..8" }
+color = "amber"
+color_active = "white"
+
+# Row 2: subs 1-8 (press = fire)
+[[bind]]
+control = "pad.2.1..8"
+action = { sub = "1..8" }
+color = "blue"
+color_active = "white"
+
+# Top row: macros 1-8
+[[bind]]
+control = "pad.8.1..8"
+action = { macro = "1..8" }
+color = "purple"
+color_active = "white"
+
+# Arrows: page the fader bank
+[[bind]]
+control = "button.top.1"
+action = "bank_up"
+color = "cyan"
+
+[[bind]]
+control = "button.top.2"
+action = "bank_down"
+color = "cyan"
+
+# Right-hand column: GO and STOP/BACK
+[[bind]]
+control = "button.side.1"
+action = "go"
+color = "green"
+color_active = "white"
+
+[[bind]]
+control = "button.side.2"
+action = "stop"
+color = "red"
+color_active = "white"

@@ -1,0 +1,275 @@
+//! Setup screen: Eos connection, hardware and ports, startup behaviour.
+
+use egui::{RichText, Ui};
+
+use super::theme::*;
+use super::{live, widgets, App};
+use crate::devices::COMING_SOON;
+use crate::mapping::Transport;
+
+pub fn show(app: &mut App, ui: &mut Ui) {
+    let before = app.settings.clone();
+    egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+        widgets::screen_title(ui, "Setup", "Changes save automatically.");
+        if app.needs_restart() {
+            live::banner(ui, ACCENT, "Restart the bridge to use the new connection settings", "Press RESTART at the top right.");
+            ui.add_space(12.0);
+        }
+
+        ui.columns(2, |cols| {
+            // ---- Surface ---------------------------------------------------
+            widgets::card(&mut cols[0], "Hardware", |ui| {
+                ui.label(RichText::new("Control surface").color(DIM));
+                let current = app.device().map(|d| d.name).unwrap_or("Choose...");
+                let mut chosen: Option<&'static str> = None;
+                egui::ComboBox::from_id_salt("device").width(ui.available_width()).selected_text(current).show_ui(ui, |ui| {
+                    for d in &app.devices {
+                        let sel = app.settings.device.as_deref() == Some(d.id);
+                        if ui.selectable_label(sel, d.name).clicked() {
+                            chosen = Some(d.id);
+                        }
+                    }
+                    for name in COMING_SOON {
+                        ui.add_enabled(false, egui::Button::selectable(false, format!("{name}  (coming soon)")));
+                    }
+                });
+                if let Some(id) = chosen {
+                    if app.settings.device.as_deref() != Some(id) {
+                        app.settings.device = Some(id.to_string());
+                        app.settings.mapping = None;
+                        app.settings.midi_in = None;
+                        app.settings.midi_out = None;
+                        app.fill_missing_ports();
+                        app.load_mapping();
+                    }
+                }
+                ui.add_space(8.0);
+
+                port_combo(ui, "MIDI input", "midi_in", &app.ports_in.clone(), &mut app.settings.midi_in);
+                port_combo(ui, "MIDI output", "midi_out", &app.ports_out.clone(), &mut app.settings.midi_out);
+
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    if ui.button("⟳  Rescan ports").clicked() {
+                        app.refresh_ports();
+                        app.fill_missing_ports();
+                    }
+                    if ui.button("✨  Auto-detect").clicked() {
+                        app.refresh_ports();
+                        let before = app.settings.device.clone();
+                        app.auto_detect();
+                        if app.settings.device == before && app.device().is_none() {
+                            app.toast("No known surface found. Is it plugged in?", RED);
+                        }
+                    }
+                });
+                if app.ports_in.is_empty() {
+                    ui.add_space(6.0);
+                    ui.label(RichText::new("No MIDI devices found.").color(RED));
+                }
+            });
+
+            // ---- Eos -------------------------------------------------------
+            widgets::card(&mut cols[1], "Eos console", |ui| eos_card(app, ui));
+        });
+
+        ui.add_space(14.0);
+        widgets::card(ui, "Startup", |ui| {
+            ui.checkbox(&mut app.settings.autostart, "Start the bridge automatically when the app opens");
+            ui.add_space(4.0);
+            ui.label(
+                RichText::new(format!("Settings and mappings are stored in {}", crate::settings::config_dir().display()))
+                    .size(12.0)
+                    .color(FAINT),
+            );
+        });
+    });
+    if app.settings != before {
+        app.save_settings();
+    }
+}
+
+fn port_combo(ui: &mut Ui, label: &str, id: &str, ports: &[String], value: &mut Option<String>) {
+    ui.label(RichText::new(label).color(DIM));
+    let missing = value.as_ref().is_some_and(|v| !ports.contains(v));
+    let text = match value {
+        Some(v) if missing => format!("{v}  (not connected)"),
+        Some(v) => v.clone(),
+        None => "Choose...".into(),
+    };
+    let text = if missing { RichText::new(text).color(RED) } else { RichText::new(text) };
+    egui::ComboBox::from_id_salt(id).width(ui.available_width()).selected_text(text).show_ui(ui, |ui| {
+        for p in ports {
+            if ui.selectable_label(value.as_deref() == Some(p.as_str()), p).clicked() {
+                *value = Some(p.clone());
+            }
+        }
+    });
+    ui.add_space(4.0);
+}
+
+fn console_picker(app: &mut App, ui: &mut Ui) {
+    if !app.scanned_once {
+        app.scanned_once = true;
+        crate::discover::start(app.scan.clone(), app.repaint.clone());
+    }
+    let scan = app.scan.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let host = app.settings.eos.host.trim().to_string();
+    let found_match = scan.found.iter().find(|c| c.ip.to_string() == host || (c.this_computer && host == "127.0.0.1"));
+    let label = |c: &crate::discover::Console| {
+        let who = if c.this_computer { "This computer".to_string() } else { c.ip.to_string() };
+        match &c.version {
+            Some(v) if !v.is_empty() => format!("{who}  ·  Eos {v}"),
+            _ => who,
+        }
+    };
+    let selected_text = if app.manual_ip {
+        "Enter IP manually".to_string()
+    } else if let Some(c) = found_match {
+        label(c)
+    } else if host.is_empty() {
+        "Choose a console...".to_string()
+    } else {
+        format!("{host}  (not found on the network)")
+    };
+
+    ui.label(RichText::new("Console").color(DIM));
+    ui.horizontal(|ui| {
+        let mut pick: Option<Option<String>> = None;
+        egui::ComboBox::from_id_salt("console_pick").width(260.0).selected_text(selected_text).show_ui(ui, |ui| {
+            for c in &scan.found {
+                let ip = if c.this_computer { "127.0.0.1".to_string() } else { c.ip.to_string() };
+                let sel = !app.manual_ip && (host == ip || c.ip.to_string() == host);
+                if ui.selectable_label(sel, label(c)).clicked() {
+                    pick = Some(Some(ip));
+                }
+            }
+            if scan.found.is_empty() {
+                let msg = if scan.running { "Searching..." } else { "No consoles found" };
+                ui.add_enabled(false, egui::Button::selectable(false, msg));
+            }
+            ui.separator();
+            if ui.selectable_label(app.manual_ip, "Enter IP manually...").clicked() {
+                pick = Some(None);
+            }
+        });
+        match pick {
+            Some(Some(ip)) => {
+                app.settings.eos.host = ip;
+                app.manual_ip = false;
+            }
+            Some(None) => app.manual_ip = true,
+            None => {}
+        }
+        if scan.running {
+            ui.spinner();
+            ui.label(RichText::new(format!("{}/{}", scan.done, scan.total)).size(12.0).color(FAINT));
+        } else if ui.button("⟳  Scan").on_hover_text("Search the network for Eos consoles").clicked() {
+            crate::discover::start(app.scan.clone(), app.repaint.clone());
+        }
+    });
+    if app.manual_ip || (found_match.is_none() && !scan.running && !host.is_empty()) {
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("IP address").color(DIM));
+            ui.add(egui::TextEdit::singleline(&mut app.settings.eos.host).desired_width(170.0).hint_text("e.g. 10.101.100.101"));
+        });
+    }
+    if !scan.running && !scan.networks.is_empty() {
+        ui.label(
+            RichText::new(format!(
+                "Searched {} for Eos on TCP port {}.",
+                scan.networks.join(", "),
+                crate::discover::EOS_TCP_PORT
+            ))
+            .size(11.5)
+            .color(FAINT),
+        );
+    }
+    ui.add_space(8.0);
+}
+
+fn eos_card(app: &mut App, ui: &mut Ui) {
+    console_picker(app, ui);
+    let eos = &mut app.settings.eos;
+    ui.label(RichText::new("Connection").color(DIM));
+    ui.horizontal(|ui| {
+        for (t, name) in [(Transport::Tcp, "TCP (remote)"), (Transport::Udp, "UDP"), (Transport::TcpSlip, "TCP SLIP")] {
+            if ui.selectable_label(eos.transport == t, name).clicked() && eos.transport != t {
+                eos.transport = t;
+                if t != Transport::Udp {
+                    eos.tcp_port = t.default_port();
+                }
+            }
+        }
+    });
+    ui.add_space(6.0);
+    let tcp = eos.transport != Transport::Udp;
+    egui::Grid::new("eos").num_columns(2).spacing([14.0, 10.0]).show(ui, |ui| {
+        if tcp {
+            ui.label(RichText::new("Eos TCP port").color(DIM));
+            ui.add(egui::DragValue::new(&mut eos.tcp_port).range(1..=65535));
+            ui.end_row();
+        } else {
+            ui.label(RichText::new("Send to port").color(DIM));
+            ui.add(egui::DragValue::new(&mut eos.send_port).range(1..=65535));
+            ui.end_row();
+            ui.label(RichText::new("Listen on port").color(DIM));
+            ui.add(egui::DragValue::new(&mut eos.listen_port).range(1..=65535));
+            ui.end_row();
+        }
+        ui.label(RichText::new("Eos user").color(DIM));
+        ui.add(egui::DragValue::new(&mut eos.user).range(0..=999));
+        ui.end_row();
+    });
+    ui.add_space(10.0);
+
+    let same_machine = matches!(eos.host.trim(), "127.0.0.1" | "localhost");
+    let local = crate::settings::local_ip_toward(&eos.host);
+    let rows: Vec<(&str, String)> = if tcp {
+        vec![("Eos TCP port", eos.tcp_port.to_string())]
+    } else {
+        let tx_ip = if same_machine {
+            "127.0.0.1".to_string()
+        } else {
+            local.map(|ip| ip.to_string()).unwrap_or_else(|| "this computer's IP".into())
+        };
+        vec![
+            ("OSC RX port", eos.send_port.to_string()),
+            ("OSC TX port", eos.listen_port.to_string()),
+            ("OSC TX IP", tx_ip),
+        ]
+    };
+    egui::Frame::new()
+        .fill(TRACK)
+        .corner_radius(egui::CornerRadius::same(8))
+        .inner_margin(egui::Margin::same(12))
+        .show(ui, |ui| {
+            let where_ = if tcp { "Nothing to set in Eos for port 3032" } else { "In Eos: Setup > System > Show Control > OSC" };
+            ui.label(RichText::new(where_).size(12.5).color(DIM));
+            egui::Grid::new("eos_side").num_columns(2).spacing([14.0, 4.0]).show(ui, |ui| {
+                for (k, v) in rows {
+                    ui.label(RichText::new(k).color(FAINT));
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(&v).monospace().color(ACCENT));
+                        if v.chars().any(|c| c.is_ascii_digit()) && ui.small_button("Copy").clicked() {
+                            ui.ctx().copy_text(v.clone());
+                        }
+                    });
+                    ui.end_row();
+                }
+            });
+        });
+    ui.add_space(6.0);
+    let hint = if tcp {
+        "The bridge connects to Eos and Eos answers on the same connection, so nothing in Eos has to point at this computer. Best for running from a laptop or Linux box on the show network. Port 3032 works by default. For TCP SLIP (3037), turn on Third Party OSC under Setup > Device Settings > Network > Interface Protocols (in the Shell before Eos 3.3).".to_string()
+    } else {
+        match local {
+            Some(ip) if !same_machine => format!(
+                "Eos sends to {ip} (this computer). Allow UDP port {} in its firewall. To avoid setting the TX IP, use TCP.",
+                eos.listen_port
+            ),
+            _ => "Use 127.0.0.1 when the bridge runs on the console or Nomad PC.".into(),
+        }
+    };
+    ui.label(RichText::new(hint).size(12.0).color(FAINT));
+}

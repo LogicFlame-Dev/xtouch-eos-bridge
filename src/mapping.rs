@@ -1,0 +1,602 @@
+//! `.eosmap` mapping files (TOML).
+//!
+//! A mapping says which control on a surface does which Eos action. Ranges
+//! like `fader.1..10` expand into one binding per index, paired in order with
+//! any range in the action (`{ fader = "1..10" }`).
+
+use std::collections::BTreeMap;
+
+use anyhow::{anyhow, bail, Context, Result};
+use rosc::OscType;
+use serde::{Deserialize, Serialize};
+
+use crate::devices::{palette, Device};
+
+pub const FORMAT_VERSION: u32 = 1;
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct MappingFile {
+    pub format: u32,
+    #[serde(default)]
+    pub name: String,
+    /// Device id from the registry, e.g. `xtouch-compact`.
+    pub device: String,
+    #[serde(default)]
+    pub fader_bank: FaderBank,
+    #[serde(default)]
+    pub behaviour: Behaviour,
+    #[serde(default)]
+    pub feedback: FeedbackCfg,
+    /// Per-fader calibration: the MIDI values a fader really sends at the
+    /// bottom and top of its travel, e.g. `"fader.9" = [10, 116]`. Motors are
+    /// never driven past these, so they don't strain against the end stops.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub travel: BTreeMap<String, [u8; 2]>,
+    #[serde(default, rename = "bind")]
+    pub binds: Vec<BindSpec>,
+}
+
+/// MIDI steps a calibrated motor fader stays away from its measured ends.
+const MOTOR_END_MARGIN: f32 = 2.0;
+
+impl MappingFile {
+    /// Calibration for a control. Layer B faders on the X-Touch are the same
+    /// physical faders as layer A, so `fader.b.9` uses `fader.9`'s calibration.
+    fn travel_of(&self, control: &str) -> Option<&[u8; 2]> {
+        self.travel.get(control).or_else(|| self.travel.get(&control.replace(".b.", ".")))
+    }
+
+    fn range(&self, control: &str) -> (f32, f32) {
+        match self.travel_of(control) {
+            Some([lo, hi]) if hi.min(&127) > lo && hi.min(&127) - lo >= 10 => (*lo as f32, (*hi).min(127) as f32),
+            _ => (0.0, 127.0),
+        }
+    }
+
+    /// Value from the surface (0..1 of the MIDI range) -> Eos level.
+    #[allow(clippy::wrong_self_convention)]
+    pub fn from_surface(&self, control: &str, v: f32) -> f32 {
+        let (lo, hi) = self.range(control);
+        ((v * 127.0 - lo) / (hi - lo)).clamp(0.0, 1.0)
+    }
+
+    /// Eos level -> MIDI value for a motor. A calibrated fader is kept a
+    /// couple of steps inside its measured ends: driving a motor right onto the
+    /// value it reads at its end stop makes it hunt up and down around it.
+    pub fn to_surface(&self, control: &str, level: f32) -> u8 {
+        let (mut lo, mut hi) = self.range(control);
+        if self.travel_of(control).is_some() && (lo, hi) != (0.0, 127.0) {
+            lo += MOTOR_END_MARGIN;
+            hi -= MOTOR_END_MARGIN;
+        }
+        (lo + level.clamp(0.0, 1.0) * (hi - lo)).round().clamp(0.0, 127.0) as u8
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Transport {
+    /// UDP both ways. Eos needs this computer's IP as its OSC TX IP.
+    #[default]
+    Udp,
+    /// TCP to Eos's OSC server, OSC 1.0 length-prefixed (Eos port 3032).
+    Tcp,
+    /// TCP to Eos's OSC server, OSC 1.1 SLIP framing (Eos port 3037).
+    TcpSlip,
+}
+
+impl Transport {
+    pub fn default_port(self) -> u16 {
+        match self {
+            Transport::Udp => 8082,
+            Transport::Tcp => 3032,
+            Transport::TcpSlip => 3037,
+        }
+    }
+}
+
+/// Connection settings. These live in the app settings, not the mapping file.
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct EosConfig {
+    pub transport: Transport,
+    pub host: String,
+    /// Eos OSC TCP server port (TCP transports only).
+    pub tcp_port: u16,
+    /// Eos "OSC UDP RX" port: where we send.
+    pub send_port: u16,
+    /// Eos "OSC UDP TX" port: where we listen.
+    pub listen_port: u16,
+    /// Eos user number for `/eos/out/user/<n>/...`.
+    pub user: u32,
+}
+
+impl Default for EosConfig {
+    fn default() -> Self {
+        Self {
+            transport: Transport::Udp,
+            host: "127.0.0.1".into(),
+            tcp_port: 3032,
+            send_port: 8082,
+            listen_port: 8081,
+            user: 1,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct FaderBank {
+    pub index: u32,
+    pub count: u32,
+}
+
+impl Default for FaderBank {
+    fn default() -> Self {
+        Self { index: 1, count: 10 }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Behaviour {
+    /// How close (0..1) a non-motor fader must get to the Eos level before it takes over.
+    pub pickup_tolerance: f32,
+    /// Delay after paging before motors are refreshed.
+    pub page_sync_delay_ms: u64,
+    /// Also set Eos faders in the bank to 0 when the bridge quits (off by default:
+    /// it would black out anything live on those faders).
+    pub zero_eos_faders_on_exit: bool,
+    /// Drive motor faders to 0 when the bridge quits.
+    pub zero_motors_on_exit: bool,
+    /// How often to ask Eos for the selection count (ms), in case it doesn't push it.
+    pub selection_poll_ms: u64,
+}
+
+impl Default for Behaviour {
+    fn default() -> Self {
+        Self {
+            pickup_tolerance: 0.03,
+            page_sync_delay_ms: 200,
+            zero_eos_faders_on_exit: false,
+            zero_motors_on_exit: true,
+            selection_poll_ms: 1500,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct FeedbackCfg {
+    /// Control whose LED ring shows the current fader page.
+    pub page_ring: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct BindSpec {
+    pub control: String,
+    pub action: toml::Value,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pickup: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub motor: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub when: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<toml::Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color_active: Option<toml::Value>,
+}
+
+// ---------------------------------------------------------------------------
+// Resolved form used by the engine
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Action {
+    Fader(u32),
+    Bump(u32),
+    Key(String),
+    Param { path: String, step: f32 },
+    BankUp,
+    BankDown,
+    Sub(u32),
+    Macro(u32),
+    Osc { addr: String, args: Vec<OscType> },
+    Cmd(String),
+}
+
+impl Action {
+    pub fn describe(&self) -> String {
+        match self {
+            Action::Fader(n) => format!("Fader {n}"),
+            Action::Bump(n) => format!("Bump {n}"),
+            Action::Key(k) if k == "go_0" => "GO".into(),
+            Action::Key(k) if k == "stop" => "Stop / Back".into(),
+            Action::Key(k) => format!("Key {k}"),
+            Action::Param { path, step } => {
+                let name = match path.as_str() {
+                    "color/hue" => "Hue",
+                    "color/sat" => "Saturation",
+                    "ctc" => "CCT",
+                    "pan" => "Pan",
+                    "tilt" => "Tilt",
+                    "zoom" => "Zoom",
+                    other => other,
+                };
+                let speed = if *step >= 0.01 { "coarse" } else { "fine" };
+                format!("{name} · {speed}")
+            }
+            Action::BankUp => "Bank up".into(),
+            Action::BankDown => "Bank down".into(),
+            Action::Sub(n) => format!("Sub {n}"),
+            Action::Macro(n) => format!("Macro {n}"),
+            Action::Osc { addr, .. } => format!("OSC {addr}"),
+            Action::Cmd(c) => format!("Cmd \"{c}\""),
+        }
+    }
+}
+
+impl Action {
+    /// The `action = ...` value as written in a mapping file.
+    pub fn to_toml(&self) -> toml::Value {
+        use toml::Value as V;
+        let table = |pairs: Vec<(&str, V)>| V::Table(pairs.into_iter().map(|(k, v)| (k.to_string(), v)).collect());
+        let int = |n: u32| V::Integer(n as i64);
+        match self {
+            Action::Fader(n) => table(vec![("fader", int(*n))]),
+            Action::Bump(n) => table(vec![("bump", int(*n))]),
+            Action::Sub(n) => table(vec![("sub", int(*n))]),
+            Action::Macro(n) => table(vec![("macro", int(*n))]),
+            Action::Key(k) if k == "go_0" => V::String("go".into()),
+            Action::Key(k) if k == "stop" => V::String("stop".into()),
+            Action::Key(k) => table(vec![("key", V::String(k.clone()))]),
+            Action::Cmd(c) => table(vec![("cmd", V::String(c.clone()))]),
+            Action::BankUp => V::String("bank_up".into()),
+            Action::BankDown => V::String("bank_down".into()),
+            Action::Param { path, step } => table(vec![
+                ("param", V::String(path.clone())),
+                ("step", V::Float(((*step as f64) * 10000.0).round() / 10000.0)),
+            ]),
+            Action::Osc { addr, args } => {
+                let args = args
+                    .iter()
+                    .filter_map(|a| match a {
+                        OscType::Int(i) => Some(V::Integer(*i as i64)),
+                        OscType::Float(f) => Some(V::Float(*f as f64)),
+                        OscType::String(s) => Some(V::String(s.clone())),
+                        OscType::Bool(b) => Some(V::Boolean(*b)),
+                        _ => None,
+                    })
+                    .collect();
+                table(vec![("osc", V::String(addr.clone())), ("args", V::Array(args))])
+            }
+        }
+    }
+}
+
+impl Condition {
+    pub fn as_str(&self) -> Option<&'static str> {
+        match self {
+            Condition::Always => None,
+            Condition::FixtureSelected => Some("fixture_selected"),
+            Condition::NothingSelected => Some("nothing_selected"),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Condition {
+    Always,
+    FixtureSelected,
+    NothingSelected,
+}
+
+#[derive(Debug, Clone)]
+pub struct Binding {
+    pub control: String,
+    pub label: Option<String>,
+    pub action: Action,
+    pub pickup: bool,
+    pub motor: bool,
+    pub when: Condition,
+    pub color: Option<u8>,
+    pub color_active: Option<u8>,
+}
+
+#[derive(Debug, Clone)]
+pub struct Mapping {
+    pub file: MappingFile,
+    pub bindings: Vec<Binding>,
+}
+
+impl Mapping {
+    pub fn parse(text: &str) -> Result<MappingFile> {
+        let file: MappingFile = toml::from_str(text)?;
+        if file.format != FORMAT_VERSION {
+            bail!("unsupported mapping format {} (this build reads format {FORMAT_VERSION})", file.format);
+        }
+        Ok(file)
+    }
+
+    /// Turn resolved bindings back into a file (one `[[bind]]` per control).
+    pub fn to_file(&self) -> MappingFile {
+        let mut file = self.file.clone();
+        file.binds = self
+            .bindings
+            .iter()
+            .map(|b| BindSpec {
+                control: b.control.clone(),
+                action: b.action.to_toml(),
+                label: b.label.clone().filter(|l| !l.is_empty()),
+                pickup: (!b.pickup).then_some(false),
+                motor: None,
+                when: b.when.as_str().map(str::to_string),
+                color: b.color.map(|c| toml::Value::Integer(c as i64)),
+                color_active: b.color_active.map(|c| toml::Value::Integer(c as i64)),
+            })
+            .collect();
+        file
+    }
+
+    /// Expand ranges, resolve actions and check every control exists on the device.
+    pub fn resolve(file: MappingFile, device: &dyn Device) -> Result<Self> {
+        let mut bindings = Vec::new();
+        for (i, spec) in file.binds.iter().enumerate() {
+            let ctx = || format!("binding #{} (control = {:?})", i + 1, spec.control);
+            let expanded = resolve_spec(spec, device).with_context(ctx)?;
+            bindings.extend(expanded);
+        }
+        if let Some(ring) = &file.feedback.page_ring {
+            if !device.knows(ring) {
+                bail!("feedback.page_ring: unknown control {ring:?}");
+            }
+        }
+        Ok(Self { file, bindings })
+    }
+}
+
+fn resolve_spec(spec: &BindSpec, device: &dyn Device) -> Result<Vec<Binding>> {
+    let controls = expand(&spec.control)?;
+    let when = match spec.when.as_deref().map(str::trim) {
+        None | Some("") | Some("always") => Condition::Always,
+        Some("fixture_selected") => Condition::FixtureSelected,
+        Some("nothing_selected") => Condition::NothingSelected,
+        Some(other) => bail!("unknown `when` {other:?} (use fixture_selected or nothing_selected)"),
+    };
+    let color = spec.color.as_ref().map(parse_color).transpose()?;
+    let color_active = spec.color_active.as_ref().map(parse_color).transpose()?;
+
+    let mut out = Vec::with_capacity(controls.len());
+    for (k, control) in controls.iter().enumerate() {
+        if !device.knows(control) {
+            bail!("unknown control {control:?} on this device");
+        }
+        let action = parse_action(&spec.action, k, controls.len())?;
+        out.push(Binding {
+            control: control.clone(),
+            label: spec.label.clone(),
+            action,
+            pickup: spec.pickup.unwrap_or(true),
+            motor: spec.motor.unwrap_or(true) && device.is_motor(control),
+            when,
+            color,
+            color_active,
+        });
+    }
+    Ok(out)
+}
+
+/// `fader.1..3` -> [fader.1, fader.2, fader.3]. No range -> the name itself.
+pub fn expand(s: &str) -> Result<Vec<String>> {
+    match split_range(s) {
+        Some((prefix, a, b, suffix)) => Ok((a..=b).map(|n| format!("{prefix}{n}{suffix}")).collect()),
+        None if s.contains("..") => bail!("bad range in {s:?} (expected e.g. fader.1..10)"),
+        None => Ok(vec![s.to_string()]),
+    }
+}
+
+fn split_range(s: &str) -> Option<(&str, u32, u32, &str)> {
+    let pos = s.find("..")?;
+    let (left, right) = (&s[..pos], &s[pos + 2..]);
+    let digits_l = left.chars().rev().take_while(|c| c.is_ascii_digit()).count();
+    let digits_r = right.chars().take_while(|c| c.is_ascii_digit()).count();
+    if digits_l == 0 || digits_r == 0 {
+        return None;
+    }
+    let a = left[left.len() - digits_l..].parse().ok()?;
+    let b = right[..digits_r].parse().ok()?;
+    (b >= a).then_some((&left[..left.len() - digits_l], a, b, &right[digits_r..]))
+}
+
+/// A number field: `3`, `"3"` or a range `"1..10"` (k-th element is used).
+fn pick_num(v: &toml::Value, k: usize, n: usize, field: &str) -> Result<u32> {
+    match v {
+        toml::Value::Integer(i) if *i >= 0 => Ok(*i as u32),
+        toml::Value::String(s) => {
+            if let Some((prefix, a, b, suffix)) = split_range(s) {
+                if !prefix.is_empty() || !suffix.is_empty() {
+                    bail!("`{field}` range must be plain numbers, got {s:?}");
+                }
+                let len = (b - a + 1) as usize;
+                if len != n {
+                    bail!("`{field}` range {s:?} has {len} values but the control range has {n}");
+                }
+                Ok(a + k as u32)
+            } else {
+                s.trim().parse().map_err(|_| anyhow!("`{field}` must be a number or range, got {s:?}"))
+            }
+        }
+        other => bail!("`{field}` must be a number or range, got {other}"),
+    }
+}
+
+/// Short names for common Eos parameters.
+pub fn param_path(name: &str) -> String {
+    match name.trim().to_ascii_lowercase().as_str() {
+        "hue" => "color/hue".into(),
+        "sat" | "saturation" => "color/sat".into(),
+        "cct" | "ctc" => "ctc".into(),
+        "color_wheel" | "colour_wheel" | "colorwheel" | "colourwheel" => "color_wheel".into(),
+        "gobo_rotate" | "gobo_spin" | "gobo_index" => "gobo_rotate".into(),
+        "intensity" => "intens".into(),
+        other => other.to_string(),
+    }
+}
+
+fn parse_action(v: &toml::Value, k: usize, n: usize) -> Result<Action> {
+    if let toml::Value::String(s) = v {
+        return match s.as_str() {
+            "bank_up" => Ok(Action::BankUp),
+            "bank_down" => Ok(Action::BankDown),
+            "go" => Ok(Action::Key("go_0".into())),
+            "stop" | "stop_back" => Ok(Action::Key("stop".into())),
+            other => bail!("unknown action {other:?}"),
+        };
+    }
+    let t = v.as_table().ok_or_else(|| anyhow!("`action` must be a name or a table"))?;
+    let kinds = ["fader", "bump", "key", "param", "sub", "macro", "osc", "cmd"];
+    let present: Vec<&str> = kinds.iter().copied().filter(|k| t.contains_key(*k)).collect();
+    if present.len() != 1 {
+        bail!("`action` needs exactly one of {kinds:?}, found {present:?}");
+    }
+    let allowed: &[&str] = match present[0] {
+        "param" => &["param", "step"],
+        "osc" => &["osc", "args"],
+        other => std::slice::from_ref(kinds.iter().find(|k| **k == other).unwrap()),
+    };
+    if let Some(extra) = t.keys().find(|key| !allowed.contains(&key.as_str())) {
+        bail!("unexpected `{extra}` in a `{}` action", present[0]);
+    }
+    let s = |key: &str| -> Result<String> {
+        t[key].as_str().map(str::to_string).ok_or_else(|| anyhow!("`{key}` must be text"))
+    };
+    Ok(match present[0] {
+        "fader" => Action::Fader(pick_num(&t["fader"], k, n, "fader")?),
+        "bump" => Action::Bump(pick_num(&t["bump"], k, n, "bump")?),
+        "sub" => Action::Sub(pick_num(&t["sub"], k, n, "sub")?),
+        "macro" => Action::Macro(pick_num(&t["macro"], k, n, "macro")?),
+        "key" => Action::Key(s("key")?),
+        "cmd" => Action::Cmd(s("cmd")?),
+        "param" => {
+            let step = match t.get("step") {
+                None => 0.015,
+                Some(toml::Value::Float(f)) => *f as f32,
+                Some(toml::Value::Integer(i)) => *i as f32,
+                Some(other) => bail!("`step` must be a number, got {other}"),
+            };
+            Action::Param { path: param_path(&s("param")?), step }
+        }
+        "osc" => {
+            let addr = s("osc")?;
+            if !addr.starts_with('/') {
+                bail!("OSC address must start with '/', got {addr:?}");
+            }
+            let args = match t.get("args") {
+                None => vec![],
+                Some(toml::Value::Array(a)) => a.iter().map(osc_arg).collect::<Result<_>>()?,
+                Some(other) => vec![osc_arg(other)?],
+            };
+            Action::Osc { addr, args }
+        }
+        _ => unreachable!(),
+    })
+}
+
+fn osc_arg(v: &toml::Value) -> Result<OscType> {
+    Ok(match v {
+        toml::Value::Integer(i) => OscType::Int(*i as i32),
+        toml::Value::Float(f) => OscType::Float(*f as f32),
+        toml::Value::String(s) => OscType::String(s.clone()),
+        toml::Value::Boolean(b) => OscType::Bool(*b),
+        other => bail!("unsupported OSC argument {other}"),
+    })
+}
+
+fn parse_color(v: &toml::Value) -> Result<u8> {
+    match v {
+        toml::Value::Integer(i) if (0..128).contains(i) => Ok(*i as u8),
+        toml::Value::String(s) => palette::lookup(s).ok_or_else(|| anyhow!("unknown colour {s:?}")),
+        other => bail!("colour must be 0-127 or a name, got {other}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::devices::{launchpad, xtouch_compact};
+
+    #[test]
+    fn ranges() {
+        assert_eq!(expand("fader.1..3").unwrap(), vec!["fader.1", "fader.2", "fader.3"]);
+        assert_eq!(expand("pad.1.1..2").unwrap(), vec!["pad.1.1", "pad.1.2"]);
+        assert_eq!(expand("note.54").unwrap(), vec!["note.54"]);
+        assert!(expand("fader.5..2").is_err());
+    }
+
+    #[test]
+    fn default_xtouch_mapping_resolves() {
+        let dev = xtouch_compact::build();
+        let file = Mapping::parse(include_str!("../mappings/xtouch-compact.eosmap")).unwrap();
+        let m = Mapping::resolve(file, &dev).unwrap();
+        let find = |c: &str| m.bindings.iter().find(|b| b.control == c).unwrap();
+        assert_eq!(find("fader.10").action, Action::Fader(10));
+        assert!(find("fader.10").motor);
+        assert_eq!(find("button.fader.9").action, Action::Bump(9));
+        assert_eq!(find("note.13").action, Action::Bump(10));
+        assert_eq!(find("note.54").action, Action::Key("go_0".into()));
+        assert_eq!(find("encoder.top.3").action, Action::Param { path: "color/hue".into(), step: 0.02 });
+        assert_eq!(find("encoder.top.3").when, Condition::FixtureSelected);
+        assert_eq!(find("encoder.right.3").action, Action::Param { path: "pan".into(), step: 0.003 });
+    }
+
+    #[test]
+    fn default_launchpad_mapping_resolves() {
+        let dev = launchpad::build(launchpad::Model::X);
+        let file = Mapping::parse(include_str!("../mappings/launchpad.eosmap")).unwrap();
+        Mapping::resolve(file, &dev).unwrap();
+    }
+
+    #[test]
+    fn round_trips_through_a_file() {
+        let dev = xtouch_compact::build();
+        let file = Mapping::parse(include_str!("../mappings/xtouch-compact.eosmap")).unwrap();
+        let m = Mapping::resolve(file, &dev).unwrap();
+        let text = toml::to_string_pretty(&m.to_file()).unwrap();
+        let again = Mapping::resolve(Mapping::parse(&text).unwrap(), &dev).unwrap();
+        assert_eq!(m.bindings.len(), again.bindings.len());
+        for (a, b) in m.bindings.iter().zip(&again.bindings) {
+            assert_eq!(a.control, b.control);
+            assert_eq!(a.action, b.action);
+            assert_eq!(a.when, b.when);
+        }
+    }
+
+    #[test]
+    fn errors_are_helpful() {
+        let dev = xtouch_compact::build();
+        let bad = r#"
+            format = 1
+            device = "xtouch-compact"
+            [[bind]]
+            control = "fader.1..3"
+            action = { fader = "1..4" }
+        "#;
+        let err = Mapping::resolve(Mapping::parse(bad).unwrap(), &dev).unwrap_err();
+        assert!(format!("{err:#}").contains("has 4 values but the control range has 3"), "{err:#}");
+
+        let bad = r#"
+            format = 1
+            device = "xtouch-compact"
+            [[bind]]
+            control = "knob.99"
+            action = "go"
+        "#;
+        let err = Mapping::resolve(Mapping::parse(bad).unwrap(), &dev).unwrap_err();
+        assert!(format!("{err:#}").contains("unknown control"), "{err:#}");
+    }
+}

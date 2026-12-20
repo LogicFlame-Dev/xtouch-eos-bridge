@@ -1,0 +1,40 @@
+[package]
+name = "eos-bridge"
+version = "2.8.0"
+edition = "2021"
+description = "Bridge MIDI control surfaces (X-Touch Compact, Launchpad) to ETC Eos over OSC"
+license = "MIT"
+authors = ["LogicFlame Development"]
+repository = "https://github.com/LogicFlame-Dev/xtouch-eos-bridge"
+homepage = "https://logicflame.dev"
+
+[dependencies]
+anyhow = "1.0.105"
+chrono = { version = "0.4.46", default-features = false, features = ["clock"] }
+clap = { version = "4.6.10", features = ["derive"] }
+directories = "6.0.0"
+eframe = "0.38.1"
+egui = "0.38"
+if-addrs = "0.16.0"
+midir = "0.11.2"
+rosc = "0.11.4"
+serde = { version = "1.0.230", features = ["derive"] }
+tokio = { version = "1.55.0", features = ["full"] }
+toml = "1.2.3"
+tracing = "0.1.45"
+tracing-subscriber = { version = "0.3.24", features = ["env-filter"] }
+
+[profile.release]
+lto = true
+strip = true
+
+[build-dependencies]
+winresource = "0.1.34"
+
+# For `cargo bundle --release` (macOS .app with dock icon): cargo install cargo-bundle
+[package.metadata.bundle]
+name = "Eos Bridge"
+identifier = "dev.logicflame.eos-bridge"
+icon = ["assets/icon-1024.png", "assets/icon-512.png", "assets/icon-256.png"]
+category = "public.app-category.utilities"
+short_description = "Connect MIDI control surfaces to ETC Eos"
