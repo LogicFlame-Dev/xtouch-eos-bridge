@@ -257,6 +257,6 @@ To add a surface, write a driver in `devices/` (most surfaces only need a table 
 
 <div align="center">
 
-Made by **LogicFlame** · Rust rewrite of the original Node.js X-Touch bridge (still on the `main` branch) · [Changelog](CHANGELOG.md)
+Made by **LogicFlame** · Rust rewrite of the original Node.js X-Touch bridge (archived on the [`Archive---NodeJs`](../../tree/Archive---NodeJs) branch) · [Changelog](CHANGELOG.md)
 
 </div>

@@ -1,7 +1,7 @@
 # Changelog
 
 All notable changes to Eos Bridge. Versions follow [semantic versioning](https://semver.org).
-1.x was the original Node.js X-Touch bridge (last release 1.0.9, still on the `main` branch).
+1.x was the original Node.js X-Touch bridge (last release 1.0.9, archived on the `Archive---NodeJs` branch).
 
 ## 2.14.0 - 2026-12-21
 
