@@ -223,11 +223,43 @@ impl App {
     }
 
     fn tick_demo(&mut self, started: Instant) {
+        let grid = self.device().and_then(|d| d.grid).unwrap_or((8, 8));
         let t = started.elapsed().as_secs_f32();
         let mut st = lock(&self.status);
         let now = Instant::now();
         st.eos_last_rx = Some(now);
+        st.show_name = "A Midsummer Night's Dream".into();
+        st.eos_user = self.settings.eos.user;
+        st.cmd_line = "LIVE: Cue 12 : Chan 1 Thru 5 @ Full #  Chan 21 Thru 24 @ 50".into();
+        if st.users.is_empty() {
+            st.users = [
+                (1, "ETCnomad", "Scotts-SmackBoo"),
+                (2, "ETCnomad", "FOH-Laptop"),
+                (3, "Ion Xe", "Stage-Left"),
+            ]
+            .map(|(id, kind, name)| crate::eos::EosUser {
+                id,
+                kind: kind.into(),
+                name: name.into(),
+            })
+            .to_vec();
+        }
         st.selected = 4;
+        {
+            // Status lights: Eos up, cue waiting (flashing), channels selected.
+            use crate::devices::Light;
+            let flash = ((t / 0.45) as u64).is_multiple_of(2);
+            st.lights = vec![
+                Light::Green,
+                if flash {
+                    Light::Green
+                } else {
+                    Light::DullGreen
+                },
+                Light::Green,
+                if st.locked { Light::Red } else { Light::Off },
+            ];
+        }
         st.osc_tx = (t * 37.0) as u64;
         st.osc_rx = (t * 52.0) as u64;
         let levels = [0.85, 0.62, 1.0, 0.4, 0.0, 0.73, 0.55, 0.3, 0.92, 0.15];
@@ -266,6 +298,12 @@ impl App {
                 ) {
                     st.surface.insert(b.control.clone(), c);
                 }
+                // GO flashes while a cue is waiting.
+                if let (crate::mapping::Action::Key(k), Some(on)) = (&b.action, b.color_active) {
+                    if k == "go_0" && ((t * 1000.0 / 450.0) as u32) & 1 == 1 {
+                        st.surface.insert(b.control.clone(), on);
+                    }
+                }
             }
             for (i, l) in levels.iter().enumerate() {
                 for (c, v) in crate::engine::strip_colours(m, i as u32 + 1, *l) {
@@ -277,8 +315,13 @@ impl App {
             // Demo modes: a few palettes, or fader pages 1-6 and 9 with content.
             let mode = st.pad_mode.clone();
             let cp = [5, 9, 13, 16, 36, 45, 48, 53, 3, 3, 96, 17];
-            for slot in 0..64u32 {
+            for slot in 0..(grid.0 as u32 * grid.1 as u32).min(64) {
+                let pad = crate::engine::modes::slot_pad(slot, grid);
                 let colour = match mode.as_str() {
+                    "keypad" => m
+                        .keypad_binding(&pad, grid.1)
+                        .and_then(|b| b.color)
+                        .unwrap_or(0),
                     "pages" if slot + 1 == st.page as u32 => 3,
                     "pages" if slot < 6 || slot == 8 => 96,
                     "pages" => 0,
@@ -287,8 +330,7 @@ impl App {
                     "bp" if slot < 7 => 90,
                     _ => 0,
                 };
-                st.surface
-                    .insert(format!("pad.{}.{}", 8 - slot / 8, slot % 8 + 1), colour);
+                st.surface.insert(pad, colour);
             }
             for b in &m.bindings {
                 if let crate::mapping::Action::Mode { mode: bm, .. } = &b.action {
@@ -302,7 +344,7 @@ impl App {
         if let (Some(m), true) = (&self.mapping, st.locked) {
             let cfg = &m.file.lock;
             st.surface_rgb =
-                crate::engine::surface_lock::icon_frame(&cfg.rgb_stops(), cfg.speed, t)
+                crate::engine::surface_lock::icon_frame_in(grid, &cfg.rgb_stops(), cfg.speed, t)
                     .into_iter()
                     .collect();
         }
@@ -319,13 +361,44 @@ impl App {
         ] {
             st.param_text.insert(k.into(), v);
         }
+        if self.device().is_some_and(|d| d.id == "akai-fire") {
+            // The Fire's OLED: page, cue and selection; knob 2 touched now and then.
+            let knob = ((t as u32) % 8 >= 6).then(|| {
+                let pan = st.param_text.get("pan").cloned().unwrap_or_default();
+                ("Pan".to_string(), pan)
+            });
+            let view = crate::screen::View {
+                page: st.page,
+                selected: st.selected,
+                eos_online: true,
+                locked: st.locked,
+                show: st.show_name.clone(),
+                scroll: (t * 1000.0 / 60.0) as u32 * 2,
+                cmd: (st.pad_mode == "keypad").then(|| st.cmd_line.clone()),
+                cue: st.cue_active.clone(),
+                next: st.cue_pending.clone(),
+                progress: st.cue_progress,
+                mode: if st.pad_mode.is_empty() {
+                    String::new()
+                } else {
+                    crate::mapping::mode_name(&st.pad_mode).to_string()
+                },
+                knob,
+            };
+            st.screen = crate::screen::render(&view);
+        }
         if st.activity.is_empty() || ((t * 10.0) as u32).is_multiple_of(25) {
-            let pads = self
-                .settings
-                .device
-                .as_deref()
-                .is_some_and(|d| d.starts_with("launchpad"));
-            let controls = if pads {
+            let device = self.settings.device.clone().unwrap_or_default();
+            let controls = if device == "akai-fire" {
+                [
+                    "pad.3.3",
+                    "button.play",
+                    "knob.2",
+                    "pad.1.5",
+                    "button.step",
+                    "knob.select",
+                ]
+            } else if device.starts_with("launchpad") {
                 [
                     "pad.4.3",
                     "button.top.1",
@@ -605,6 +678,15 @@ impl App {
         );
     }
 
+    /// Act as another Eos user; a running bridge switches straight away.
+    pub fn set_eos_user(&mut self, user: u32) {
+        if let Some(b) = &self.bridge {
+            b.send(Command::SetUser(user));
+        } else if self.demo.is_some() {
+            lock(&self.status).eos_user = user;
+        }
+    }
+
     /// Lock or unlock the surface from the app.
     pub fn set_lock(&mut self, on: bool) {
         if let Some(b) = &self.bridge {
@@ -688,6 +770,15 @@ impl App {
             widgets::pill(ui, eos_col, eos_txt, &target, running && st.eos_online());
 
             let dev = self.device().map(|d| d.name).unwrap_or("No surface");
+            // Narrow windows drop the maker's name ("Novation Launchpad MK2").
+            let dev = if compact {
+                ["Novation ", "Behringer ", "Akai "]
+                    .iter()
+                    .find_map(|m| dev.strip_prefix(m))
+                    .unwrap_or(dev)
+            } else {
+                dev
+            };
             let (sc, stxt) = if running && st.running {
                 (GREEN, "Connected")
             } else if st.error.is_some() {
@@ -701,12 +792,48 @@ impl App {
                 widgets::pill(ui, ACCENT, &format!("Page {}", st.page), "", false);
                 let sel = if st.selected > 0 { BLUE } else { FAINT };
                 if !tight {
-                    widgets::pill(ui, sel, &format!("{} selected", st.selected), "", false);
+                    let sel_text = if compact {
+                        format!("{} sel", st.selected)
+                    } else {
+                        format!("{} selected", st.selected)
+                    };
+                    widgets::pill(ui, sel, &sel_text, "", false);
                 }
-                let (lc, ltxt, ldetail) = if st.locked {
-                    (RED, "🔒 Locked", "")
-                } else {
-                    (FAINT, "🔓 Unlocked", "")
+                // The Eos user the bridge acts as; click to switch.
+                if !tight {
+                    let user = st.users.iter().find(|u| u.id == st.eos_user);
+                    let names = &self.settings;
+                    let text = user.map_or_else(
+                        || match names.user_name(st.eos_user) {
+                            Some(n) => format!("User {}: {n}", st.eos_user),
+                            None => format!("User {}", st.eos_user),
+                        },
+                        |u| u.title(names.user_name(u.id)),
+                    );
+                    let resp = widgets::marquee_pill(ui, PURPLE, &text, if compact { 90.0 } else { 170.0 })
+                        .interact(egui::Sense::click())
+                        .on_hover_text(format!("{text}\nThe Eos user the bridge acts as (selection and command line follow it). Click to switch."));
+                    let mut pick = None;
+                    egui::Popup::menu(&resp).show(|ui| {
+                        if st.users.is_empty() {
+                            ui.label(RichText::new("No users listed by Eos yet").size(12.0).color(FAINT));
+                        }
+                        for u in &st.users {
+                            if ui.selectable_label(u.id == st.eos_user, u.title(names.user_name(u.id))).clicked() {
+                                pick = Some(u.id);
+                            }
+                        }
+                    });
+                    if let Some(id) = pick {
+                        self.settings.eos.user = id;
+                        self.set_eos_user(id);
+                    }
+                }
+                let (lc, ltxt, ldetail) = match (st.locked, compact) {
+                    (true, false) => (RED, "🔒 Locked", ""),
+                    (true, true) => (RED, "🔒", ""),
+                    (false, false) => (FAINT, "🔓 Unlocked", ""),
+                    (false, true) => (FAINT, "🔓", ""),
                 };
                 let lock_pill = widgets::pill(ui, lc, ltxt, ldetail, st.locked)
                     .interact(egui::Sense::click())

@@ -12,6 +12,15 @@ use super::{lock, Core, LogKind, LOCK_SNAP_AFTER};
 use crate::devices::{ControlEvent, EventKind};
 use crate::eos::cmd;
 
+/// Padlock for a short grid (the Fire's 4 rows), top row first: the shackle,
+/// then a closed body with the keyhole in the middle.
+const ICON_SHORT: [&str; 4] = [
+    "..####..", //
+    "########", //
+    "###..###", //
+    "########", //
+];
+
 /// Padlock on the 8x8 grid, top row first. `#` lit, `.` dark.
 const ICON: [&str; 8] = [
     "..####..", //
@@ -43,19 +52,37 @@ pub fn gradient(stops: &[[u8; 3]], u: f32) -> [u8; 3] {
     }
 }
 
-/// The lock icon's colours at time `t` seconds: (control, RGB), black for dark pads.
+#[cfg(test)]
+/// The lock icon's colours at time `t` seconds on the 8x8 grid.
 pub fn icon_frame(stops: &[[u8; 3]], speed: f32, t: f32) -> Vec<(String, [u8; 3])> {
-    let mut out = Vec::with_capacity(64);
-    for (i, line) in ICON.iter().enumerate() {
-        for (j, ch) in line.chars().enumerate() {
-            let control = format!("pad.{}.{}", 8 - i, j + 1);
-            let c = if ch == '#' {
+    icon_frame_in((8, 8), stops, speed, t)
+}
+
+/// The lock icon centred on a `rows` x `cols` grid: (control, RGB), black for dark pads.
+pub fn icon_frame_in(
+    (rows, cols): (u8, u8),
+    stops: &[[u8; 3]],
+    speed: f32,
+    t: f32,
+) -> Vec<(String, [u8; 3])> {
+    let icon: &[&str] = if rows >= 8 { &ICON } else { &ICON_SHORT };
+    let (rows, cols) = (rows as usize, cols as usize);
+    let left = cols.saturating_sub(8) / 2;
+    let span = (rows + cols).max(2) as f32 - 2.0;
+    let mut out = Vec::with_capacity(rows * cols);
+    for i in 0..rows {
+        for j in 0..cols {
+            let lit = icon
+                .get(i)
+                .and_then(|line| line.as_bytes().get(j.wrapping_sub(left)))
+                .is_some_and(|ch| *ch == b'#');
+            let c = if lit {
                 // Diagonal sweep, moving with time.
-                gradient(stops, (i + j) as f32 / 14.0 * 0.5 - t * speed)
+                gradient(stops, (i + j) as f32 / span * 0.5 - t * speed)
             } else {
                 [0, 0, 0]
             };
-            out.push((control, c));
+            out.push((format!("pad.{}.{}", rows - i, j + 1), c));
         }
     }
     out
@@ -63,7 +90,7 @@ pub fn icon_frame(stops: &[[u8; 3]], speed: f32, t: f32) -> Vec<(String, [u8; 3]
 
 impl Core {
     fn has_pads(&self) -> bool {
-        self.device.knows("pad.8.8")
+        self.device.grid().is_some()
     }
 
     /// Returns true if the event was used by the lock (sequence or locked).
@@ -128,6 +155,7 @@ impl Core {
     }
 
     fn apply_lock(&mut self, on: bool, now: Instant) {
+        self.screen_dirty(now);
         if on == self.locked.is_some() {
             return;
         }
@@ -193,7 +221,8 @@ impl Core {
         let t = now.saturating_duration_since(since).as_secs_f32();
         if self.has_pads() {
             let cfg = &self.mapping.file.lock;
-            let frame = icon_frame(&cfg.rgb_stops(), cfg.speed, t);
+            let grid = self.device.grid().unwrap_or((8, 8));
+            let frame = icon_frame_in(grid, &cfg.rgb_stops(), cfg.speed, t);
             let msgs = self.device.encode_rgb(&frame);
             if msgs.is_empty() {
                 // No RGB on this surface: a plain white padlock.
@@ -242,5 +271,21 @@ mod tests {
         assert_eq!(get("pad.4.1"), [255, 255, 255]);
         assert_eq!(get("pad.8.1"), [0, 0, 0]);
         assert_eq!(f.len(), 64);
+        // The Fire's 4 rows: a closed padlock, centred, standing still.
+        let f = icon_frame_in((4, 16), &[[255, 255, 255]], 0.0, 0.0);
+        let get = |c: &str| f.iter().find(|(n, _)| n == c).unwrap().1;
+        assert_eq!(f.len(), 64);
+        assert_eq!(get("pad.4.7"), [255, 255, 255]); // shackle top, centred
+        assert_eq!(get("pad.2.8"), [0, 0, 0]); // keyhole
+        assert_eq!(get("pad.1.8"), [255, 255, 255]); // closed bottom
+        assert_eq!(get("pad.1.1"), [0, 0, 0]);
+        let lit = |f: &[(String, [u8; 3])]| {
+            f.iter()
+                .filter(|(_, c)| *c != [0, 0, 0])
+                .map(|(n, _)| n.clone())
+                .collect::<Vec<_>>()
+        };
+        let later = icon_frame_in((4, 16), &[[255, 255, 255]], 0.0, 1.0);
+        assert_eq!(lit(&f), lit(&later), "it doesn't move");
     }
 }

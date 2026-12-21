@@ -23,6 +23,7 @@ pub fn info() -> DeviceInfo {
         port_avoid: &[],
         default_mapping: include_str!("../../mappings/xtouch-compact.eosmap"),
         build: || Box::new(build()),
+        grid: None,
     }
 }
 

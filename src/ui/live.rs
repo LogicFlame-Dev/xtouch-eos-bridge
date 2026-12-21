@@ -7,6 +7,9 @@ use super::{widgets, App, Tab};
 use crate::engine::Status;
 use crate::mapping::Action;
 
+/// How long the Select dial flashes after it's pushed.
+const PUSH_FLASH: std::time::Duration = std::time::Duration::from_millis(300);
+
 pub fn show(app: &mut App, ui: &mut Ui, st: &Status) {
     egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
         if !app.is_running() {
@@ -56,18 +59,48 @@ pub fn show(app: &mut App, ui: &mut Ui, st: &Status) {
         });
         ui.add_space(14.0);
 
+        let fire = app.device().is_some_and(|d| d.id == "akai-fire");
         let has_pads = mapping.as_ref().is_some_and(|m| m.bindings.iter().any(|b| b.control.starts_with("pad.")));
+        let grid = app.device().and_then(|d| d.grid).unwrap_or((8, 8));
         let mut clicked: Option<String> = None;
+        // ---- The Akai Fire, laid out like the real thing ---------------------
+        if fire {
+            let title = if st.pad_mode.is_empty() {
+                "Akai Fire".to_string()
+            } else {
+                format!("Akai Fire · {}", crate::mapping::mode_name(&st.pad_mode))
+            };
+            widgets::card(ui, &title, |ui| {
+                clicked = fire_surface(ui, st, mapping.as_ref());
+            });
+            ui.add_space(14.0);
+        }
         ui.columns(2, |cols| {
             // ---- Pads (Launchpad) -------------------------------------------
-            if has_pads {
+            if has_pads && !fire {
                 let title = if st.pad_mode.is_empty() {
                     "Pads".to_string()
                 } else {
                     format!("Pads · {}", crate::mapping::mode_name(&st.pad_mode))
                 };
                 widgets::card(&mut cols[0], &title, |ui| {
-                    clicked = pad_grid(ui, st, mapping.as_ref());
+                    clicked = pad_grid(ui, st, mapping.as_ref(), grid);
+                    if st.pad_mode == "keypad" {
+                        ui.add_space(10.0);
+                        egui::Frame::new()
+                            .fill(egui::Color32::from_rgb(6, 8, 12))
+                            .corner_radius(6.0)
+                            .inner_margin(egui::Margin::symmetric(10, 8))
+                            .show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                let text = if st.cmd_line.is_empty() { "Command line" } else { st.cmd_line.as_str() };
+                                ui.label(RichText::new(text).monospace().size(13.0).color(if st.cmd_line.is_empty() { FAINT } else { TEXT }));
+                            });
+                    }
+                    if !st.screen.is_empty() {
+                        ui.add_space(10.0);
+                        screen_preview(ui, &st.screen);
+                    }
                 });
                 cols[0].add_space(14.0);
             }
@@ -92,7 +125,7 @@ pub fn show(app: &mut App, ui: &mut Ui, st: &Status) {
                             let mut v: Vec<String> = m
                                 .bindings
                                 .iter()
-                                .filter(|b| b.control.contains("encoder"))
+                                .filter(|b| b.control.contains("encoder") || b.control.starts_with("knob."))
                                 .filter_map(|b| match &b.action {
                                     Action::Param { path, .. } => Some(path.clone()),
                                     _ => None,
@@ -153,28 +186,506 @@ pub fn show(app: &mut App, ui: &mut Ui, st: &Status) {
     });
 }
 
+/// One of the Fire's buttons, lit as the surface shows it. Click to press.
+fn hw_button(
+    ui: &mut Ui,
+    st: &Status,
+    mapping: Option<&crate::mapping::Mapping>,
+    control: &str,
+    text: &str,
+    size: egui::Vec2,
+    clicked: &mut Option<String>,
+) {
+    let (r, resp) = ui.allocate_exact_size(size, egui::Sense::click());
+    let value = if st.locked {
+        0
+    } else {
+        st.surface.get(control).copied().unwrap_or(0)
+    };
+    let mut fill = if value > 0 {
+        palette_color(value).gamma_multiply(0.85)
+    } else {
+        CARD_HI
+    };
+    if resp.hovered() {
+        fill = fill.gamma_multiply(1.15);
+    }
+    let p = ui.painter();
+    p.rect_filled(r, egui::CornerRadius::same(5), fill);
+    p.rect_stroke(
+        r,
+        egui::CornerRadius::same(5),
+        egui::Stroke::new(1.0, BORDER),
+        egui::StrokeKind::Inside,
+    );
+    let ink = if value > 0 {
+        egui::Color32::from_rgb(12, 14, 18)
+    } else {
+        DIM
+    };
+    p.text(
+        r.center(),
+        egui::Align2::CENTER_CENTER,
+        text,
+        egui::FontId::proportional(10.5),
+        ink,
+    );
+    let bound = mapping
+        .and_then(|m| m.bindings.iter().find(|b| b.control == control))
+        .map(|b| b.label.clone().unwrap_or_else(|| b.action.describe()));
+    let tip = match bound {
+        Some(b) => format!("{control}\n{b}"),
+        None => format!("{control}\nnot mapped"),
+    };
+    if resp.on_hover_text(tip).clicked() {
+        *clicked = Some(control.to_string());
+    }
+}
+
+/// One of the surface's status lights, as it's lit, with what it shows.
+fn status_light(
+    ui: &mut Ui,
+    st: &Status,
+    mapping: Option<&crate::mapping::Mapping>,
+    i: usize,
+    size: egui::Vec2,
+) {
+    use crate::devices::Light;
+    let (r, resp) = ui.allocate_exact_size(size, egui::Sense::hover());
+    let light = st.lights.get(i).copied().unwrap_or_default();
+    let red = egui::Color32::from_rgb(255, 59, 48);
+    let green = egui::Color32::from_rgb(52, 199, 89);
+    let fill = match light {
+        Light::Off => CARD_HI,
+        Light::DullRed => red.gamma_multiply(0.35),
+        Light::DullGreen => green.gamma_multiply(0.35),
+        Light::Red => red,
+        Light::Green => green,
+    };
+    let p = ui.painter();
+    p.rect_filled(r, egui::CornerRadius::same(2), fill);
+    p.rect_stroke(
+        r,
+        egui::CornerRadius::same(2),
+        egui::Stroke::new(1.0, BORDER),
+        egui::StrokeKind::Inside,
+    );
+    let shows = mapping
+        .and_then(|m| m.file.lights.get(i).copied())
+        .unwrap_or_default();
+    resp.on_hover_text(format!(
+        "Status light {}\n{}\n(change it in Mapping options)",
+        i + 1,
+        shows.name()
+    ));
+}
+
+/// One of the Fire's knobs: its printed name, what it's mapped to and the value.
+/// A knob that also pushes (`push`) is clicked to press it, and the whole dial
+/// flashes while it's pushed.
+#[allow(clippy::too_many_arguments)]
+fn hw_knob(
+    ui: &mut Ui,
+    st: &Status,
+    mapping: Option<&crate::mapping::Mapping>,
+    control: &str,
+    printed: &str,
+    radius: f32,
+    push: Option<&str>,
+    clicked: &mut Option<String>,
+) {
+    let bind = mapping.and_then(|m| m.bindings.iter().find(|b| b.control == control));
+    let (job, value) = match bind.map(|b| &b.action) {
+        Some(Action::Param { path, .. }) => (
+            param_style(path).0,
+            st.param_text
+                .get(path)
+                .cloned()
+                .unwrap_or_else(|| "--".into()),
+        ),
+        Some(Action::BankUp | Action::BankDown) => ("Page".to_string(), st.page.to_string()),
+        Some(a) => (a.describe(), String::new()),
+        None => ("not mapped".to_string(), String::new()),
+    };
+    let touched = st
+        .activity
+        .get(control)
+        .is_some_and(|t| t.elapsed().as_secs_f32() < 0.6);
+    let w = radius * 2.0 + 26.0;
+    ui.allocate_ui_with_layout(
+        egui::vec2(w, radius * 2.0 + 44.0),
+        egui::Layout::top_down(egui::Align::Center),
+        |ui| {
+            ui.set_width(w);
+            let sense = if push.is_some() {
+                egui::Sense::click()
+            } else {
+                egui::Sense::hover()
+            };
+            let (r, resp) = ui.allocate_exact_size(egui::vec2(radius * 2.0, radius * 2.0), sense);
+            let pushed_at = push.and_then(|c| st.activity.get(c));
+            let pushed = resp.is_pointer_button_down_on()
+                || pushed_at.is_some_and(|t| t.elapsed() < PUSH_FLASH);
+            if let Some(t) = pushed_at {
+                if let Some(left) = PUSH_FLASH.checked_sub(t.elapsed()) {
+                    ui.ctx().request_repaint_after(left);
+                }
+            }
+            let p = ui.painter();
+            let face = if pushed {
+                ACCENT.gamma_multiply(0.55)
+            } else if push.is_some() && resp.hovered() {
+                egui::Color32::from_rgb(28, 31, 38)
+            } else {
+                egui::Color32::from_rgb(20, 22, 28)
+            };
+            p.circle_filled(r.center(), radius, face);
+            p.circle_stroke(
+                r.center(),
+                radius,
+                egui::Stroke::new(
+                    if pushed { 3.0 } else { 2.0 },
+                    if touched || pushed { ACCENT } else { BORDER },
+                ),
+            );
+            p.circle_filled(r.center() - egui::vec2(0.0, radius * 0.62), 2.5, TEXT);
+            if !value.is_empty() {
+                p.text(
+                    r.center(),
+                    egui::Align2::CENTER_CENTER,
+                    &value,
+                    egui::FontId::monospace(11.0),
+                    TEXT,
+                );
+            }
+            let tip = match push {
+                Some(pc) => {
+                    let pjob = mapping
+                        .and_then(|m| m.bindings.iter().find(|b| b.control == pc))
+                        .map_or("not mapped".to_string(), |b| {
+                            b.label.clone().unwrap_or_else(|| b.action.describe())
+                        });
+                    format!("{control}\n{job}\n\nClick to push ({pc}): {pjob}")
+                }
+                None => format!("{control}\n{job}"),
+            };
+            if resp.on_hover_text(tip).clicked() {
+                if let Some(pc) = push {
+                    *clicked = Some(pc.to_string());
+                }
+            }
+            ui.label(RichText::new(printed.to_uppercase()).size(9.5).color(FAINT));
+            ui.label(RichText::new(job).size(11.0).color(DIM));
+        },
+    );
+}
+
+/// The Akai Fire as it sits on the desk: mode button and lights, knobs,
+/// pattern, screen, browser, select and grid along the top; mute buttons beside
+/// the pads; modes, shift / alt and transport along the bottom.
+fn fire_surface(
+    ui: &mut Ui,
+    st: &Status,
+    mapping: Option<&crate::mapping::Mapping>,
+) -> Option<String> {
+    let mut clicked = None;
+    let btn = egui::vec2(58.0, 26.0);
+    let small = egui::vec2(40.0, 26.0);
+    // ---- Top: modes, knobs, pattern, screen, browser, select, grid ---------
+    ui.with_layout(egui::Layout::left_to_right(egui::Align::Min), |ui| {
+        ui.vertical(|ui| {
+            // As the Fire lights them: Mixer = faders, User 1 = keypad,
+            // User 2 = palettes / page overview. Channel isn't used.
+            let lit = match st.pad_mode.as_str() {
+                "" => 1,
+                "keypad" => 2,
+                _ => 3,
+            };
+            for (i, name) in ["CHANNEL", "MIXER", "USER 1", "USER 2"].iter().enumerate() {
+                ui.horizontal(|ui| {
+                    let (r, _) = ui.allocate_exact_size(egui::vec2(8.0, 8.0), egui::Sense::hover());
+                    let c = if i == lit && !st.locked { RED } else { CARD_HI };
+                    ui.painter().circle_filled(r.center(), 3.5, c);
+                    ui.label(RichText::new(*name).size(9.5).color(if i == lit {
+                        TEXT
+                    } else {
+                        FAINT
+                    }));
+                });
+            }
+            ui.add_space(2.0);
+            hw_button(ui, st, mapping, "button.bank", "MODE", small, &mut clicked);
+        });
+        ui.add_space(10.0);
+        for (i, printed) in ["Volume", "Pan", "Filter", "Resonance"].iter().enumerate() {
+            hw_knob(
+                ui,
+                st,
+                mapping,
+                &format!("knob.{}", i + 1),
+                printed,
+                22.0,
+                None,
+                &mut clicked,
+            );
+        }
+        ui.add_space(8.0);
+        ui.vertical(|ui| {
+            ui.label(RichText::new("PATTERN").size(9.5).color(FAINT));
+            hw_button(
+                ui,
+                st,
+                mapping,
+                "button.pattern_up",
+                "▲",
+                small,
+                &mut clicked,
+            );
+            hw_button(
+                ui,
+                st,
+                mapping,
+                "button.pattern_down",
+                "▼",
+                small,
+                &mut clicked,
+            );
+        });
+        ui.add_space(8.0);
+        if st.screen.is_empty() {
+            let (r, _) = ui.allocate_exact_size(egui::vec2(268.0, 140.0), egui::Sense::hover());
+            ui.painter()
+                .rect_filled(r, 6.0, egui::Color32::from_rgb(6, 8, 12));
+        } else {
+            ui.scope(|ui| {
+                ui.set_max_width(268.0);
+                screen_preview(ui, &st.screen);
+            });
+        }
+        ui.add_space(6.0);
+        ui.vertical(|ui| {
+            ui.add_space(14.0);
+            hw_button(
+                ui,
+                st,
+                mapping,
+                "button.browser",
+                "BROWSER",
+                btn,
+                &mut clicked,
+            );
+        });
+        ui.add_space(6.0);
+        hw_knob(
+            ui,
+            st,
+            mapping,
+            "knob.select",
+            "Select",
+            26.0,
+            Some("button.select"),
+            &mut clicked,
+        );
+        ui.add_space(6.0);
+        ui.vertical(|ui| {
+            ui.label(RichText::new("GRID").size(9.5).color(FAINT));
+            ui.horizontal(|ui| {
+                hw_button(
+                    ui,
+                    st,
+                    mapping,
+                    "button.grid_left",
+                    "◀",
+                    small,
+                    &mut clicked,
+                );
+                hw_button(
+                    ui,
+                    st,
+                    mapping,
+                    "button.grid_right",
+                    "▶",
+                    small,
+                    &mut clicked,
+                );
+            });
+        });
+    });
+    ui.add_space(12.0);
+    // ---- Middle: mute / solo buttons beside the 4 x 16 pads ---------------
+    ui.horizontal(|ui| {
+        ui.vertical(|ui| {
+            ui.spacing_mut().item_spacing.y = 4.0;
+            let pad_h = 34.0;
+            for i in 1..=4 {
+                hw_button(
+                    ui,
+                    st,
+                    mapping,
+                    &format!("button.solo.{i}"),
+                    &format!("MUTE {i}"),
+                    egui::vec2(52.0, pad_h),
+                    &mut clicked,
+                );
+            }
+        });
+        ui.add_space(4.0);
+        // The four status lights between the mutes and the pads.
+        ui.vertical(|ui| {
+            ui.spacing_mut().item_spacing.y = 4.0;
+            for i in 0..4 {
+                status_light(ui, st, mapping, i, egui::vec2(8.0, 34.0));
+            }
+        });
+        ui.add_space(4.0);
+        ui.vertical(|ui| {
+            ui.set_max_width((16.0f32 * 34.0 + 15.0 * 4.0).min(ui.available_width()));
+            if let Some(c) = pad_grid(ui, st, mapping, (4, 16)) {
+                clicked = Some(c);
+            }
+        });
+    });
+    ui.add_space(12.0);
+    // ---- Bottom: modes, shift / alt, transport -----------------------------
+    ui.horizontal(|ui| {
+        for (c, t) in [
+            ("button.step", "STEP"),
+            ("button.note", "NOTE"),
+            ("button.drum", "DRUM"),
+            ("button.perform", "PERFORM"),
+        ] {
+            hw_button(ui, st, mapping, c, t, btn, &mut clicked);
+        }
+        ui.add_space(14.0);
+        for (c, t) in [("button.shift", "SHIFT"), ("button.alt", "ALT")] {
+            hw_button(ui, st, mapping, c, t, btn, &mut clicked);
+        }
+        ui.add_space(14.0);
+        for (c, t) in [
+            ("button.pattern", "PATTERN"),
+            ("button.play", "▶ PLAY"),
+            ("button.stop", "■ STOP"),
+            ("button.rec", "● REC"),
+        ] {
+            hw_button(ui, st, mapping, c, t, btn, &mut clicked);
+        }
+    });
+    if st.pad_mode == "keypad" {
+        ui.add_space(10.0);
+        egui::Frame::new()
+            .fill(egui::Color32::from_rgb(6, 8, 12))
+            .corner_radius(6.0)
+            .inner_margin(egui::Margin::symmetric(10, 8))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                let empty = st.cmd_line.is_empty();
+                let text = if empty {
+                    "Command line"
+                } else {
+                    st.cmd_line.as_str()
+                };
+                ui.label(RichText::new(text).monospace().size(13.0).color(if empty {
+                    FAINT
+                } else {
+                    TEXT
+                }));
+            });
+    }
+    clicked
+}
+
 /// The Launchpad as it looks right now: top buttons, the 8x8 grid and the
 /// side column, lit with the colours sent to the device. Click to press.
-fn pad_grid(ui: &mut Ui, st: &Status, mapping: Option<&crate::mapping::Mapping>) -> Option<String> {
-    let cell = 40.0;
-    let gap = 6.0;
-    let size = egui::vec2(9.0 * cell + 8.0 * gap, 9.0 * cell + 8.0 * gap);
+/// The surface's own screen (the Fire's OLED), pixel for pixel.
+fn screen_preview(ui: &mut Ui, px: &[u8]) {
+    use crate::screen::{H, W};
+    let scale = (ui.available_width() / W as f32).floor().clamp(1.0, 2.0);
+    let pad = 6.0;
+    let size = egui::vec2(W as f32 * scale + pad * 2.0, H as f32 * scale + pad * 2.0);
+    ui.horizontal(|ui| {
+        let (rect, resp) = ui.allocate_exact_size(size, egui::Sense::hover());
+        let p = ui.painter_at(rect);
+        p.rect_filled(rect, 6.0, egui::Color32::from_rgb(6, 8, 12));
+        p.rect_stroke(
+            rect,
+            6.0,
+            egui::Stroke::new(1.0, egui::Color32::from_gray(40)),
+            egui::StrokeKind::Inside,
+        );
+        let lit = egui::Color32::from_rgb(214, 232, 255);
+        let origin = rect.min + egui::vec2(pad, pad);
+        for y in 0..H {
+            let row = &px[y * W..(y + 1) * W];
+            let mut x = 0;
+            while x < W {
+                if row[x] == 0 {
+                    x += 1;
+                    continue;
+                }
+                let start = x;
+                while x < W && row[x] != 0 {
+                    x += 1;
+                }
+                let r = egui::Rect::from_min_size(
+                    origin + egui::vec2(start as f32 * scale, y as f32 * scale),
+                    egui::vec2((x - start) as f32 * scale, scale),
+                );
+                p.rect_filled(r, 0.0, lit);
+            }
+        }
+        resp.on_hover_text(
+            "The surface's screen: page, cue and selection. Touch a knob to see its value.",
+        );
+    });
+}
+
+fn pad_grid(
+    ui: &mut Ui,
+    st: &Status,
+    mapping: Option<&crate::mapping::Mapping>,
+    grid: (u8, u8),
+) -> Option<String> {
+    // The Launchpad: 8x8 with round top and side buttons. Anything else: just the pads.
+    let launchpad = grid == (8, 8);
+    let (rows, cols) = if launchpad {
+        (9, 9)
+    } else {
+        (grid.0 as usize, grid.1 as usize)
+    };
+    let gap = if launchpad { 6.0 } else { 4.0 };
+    let fit = (ui.available_width() - gap * (cols as f32 - 1.0)) / cols as f32;
+    let cell = fit.clamp(18.0, 40.0);
+    let size = egui::vec2(
+        cols as f32 * cell + (cols as f32 - 1.0) * gap,
+        rows as f32 * cell + (rows as f32 - 1.0) * gap,
+    );
     let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
     let mut clicked = None;
+    // While the programming keypad shows, pads are its keys.
+    let keypad = st.pad_mode == "keypad";
     let label_of = |c: &str| {
         mapping
-            .and_then(|m| m.bindings.iter().find(|b| b.control == c))
+            .and_then(|m| {
+                if keypad && c.starts_with("pad.") {
+                    m.keypad_binding(c, grid.1)
+                } else {
+                    m.bindings
+                        .iter()
+                        .find(|b| b.control == c && b.when != crate::mapping::Condition::Keypad)
+                }
+            })
             .map(|b| b.label.clone().unwrap_or_else(|| b.action.describe()))
     };
-    for row in 0..9 {
-        for col in 0..9 {
+    for row in 0..rows {
+        for col in 0..cols {
             let control = match (row, col) {
+                _ if !launchpad => format!("pad.{}.{}", rows - row, col + 1),
                 (0, 8) => continue, // the logo corner
                 (0, c) => format!("button.top.{}", c + 1),
                 (r, 8) => format!("button.side.{r}"),
                 (r, c) => format!("pad.{}.{}", 9 - r, c + 1),
             };
-            let round = row == 0 || col == 8;
+            let round = launchpad && (row == 0 || col == 8);
             let min = rect.min + egui::vec2(col as f32 * (cell + gap), row as f32 * (cell + gap));
             let r = egui::Rect::from_min_size(min, egui::vec2(cell, cell));
             let id = ui.scope_id().with(("pad", row, col));
@@ -215,6 +726,22 @@ fn pad_grid(ui: &mut Ui, st: &Status, mapping: Option<&crate::mapping::Mapping>)
             let mapped = label_of(&control);
             if mapped.is_none() {
                 p.circle_filled(r.center(), 2.0, FAINT);
+            }
+            if let (true, true, Some(text)) = (keypad, control.starts_with("pad."), &mapped) {
+                // Key names on the keypad, two short lines at most.
+                let text = text.replacen(' ', "\n", 1);
+                let size = if text.chars().count() <= 2 {
+                    cell * 0.42
+                } else {
+                    cell * 0.24
+                };
+                p.text(
+                    r.center(),
+                    egui::Align2::CENTER_CENTER,
+                    text,
+                    egui::FontId::proportional(size),
+                    egui::Color32::from_rgb(12, 14, 18),
+                );
             }
             let resp = match mapped {
                 Some(text) => resp.on_hover_text(format!("{control}\n{text}")),
@@ -431,11 +958,17 @@ fn encoders_for(m: &crate::mapping::Mapping, path: &str) -> Vec<String> {
             r if c.contains(".b.") => (true, r.to_string()),
             r => (false, r.to_string()),
         };
-        let short = rest
-            .replace("encoder.top.", "T")
-            .replace("encoder.right.", "R")
-            .replace("encoder.", "")
-            .replace("fader.", "F");
+        let short = if rest.starts_with("knob.") {
+            // Fire knobs go by their printed names (the mapping's labels).
+            bind.label
+                .clone()
+                .unwrap_or_else(|| rest.replace("knob.", "K"))
+        } else {
+            rest.replace("encoder.top.", "T")
+                .replace("encoder.right.", "R")
+                .replace("encoder.", "")
+                .replace("fader.", "F")
+        };
         let fine = c.contains("encoder") && *step < 0.01;
         let n = if fine { format!("{short} fine") } else { short };
         let list = if layer_b { &mut b } else { &mut a };

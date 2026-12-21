@@ -8,7 +8,7 @@
 
 Motor faders that follow the console, virtual faders on a Launchpad, palettes at your fingertips, and a surface lock that's linked to the desk.
 
-![Version](https://img.shields.io/badge/version-2.14.0-f5a623)
+![Version](https://img.shields.io/badge/version-2.27.1-f5a623)
 ![Platforms](https://img.shields.io/badge/platforms-Windows%20%7C%20macOS%20%7C%20Linux-3b82f6)
 ![Rust](https://img.shields.io/badge/built%20with-Rust-b7410e)
 
@@ -35,10 +35,11 @@ Motor faders that follow the console, virtual faders on a Launchpad, palettes at
 | --- | --- |
 | **Launchpad** | Top row, right to left: **8 → 7 → 6 → 5** (within 3 s) |
 | **X-Touch Compact** | **Page down → page up → page down → page up** (the note 49 / 50 buttons, within 3 s) |
+| **Akai Fire** | **Shift → Alt → Shift → Alt** (within 3 s) |
 | **Eos console** | **Shift + Escape**. The surface follows, both ways. |
 | **App** | The 🔒 pill in the top bar, or the tray menu |
 
-While locked, nothing on the surface does anything. Motor faders keep following Eos, and a fader that gets pushed goes back. Record your own sequence under **Mapping → Mapping options → Surface lock**.
+While locked, nothing on the surface does anything. Motor faders keep following Eos, and a fader that gets pushed goes back. Launchpad and Fire pads show a padlock in the lock gradient, and the Fire's screen shows LOCKED with the show name. Record your own sequence under **Mapping → Mapping options → Surface lock**.
 
 ### Default controls
 
@@ -67,7 +68,31 @@ While locked, nothing on the surface does anything. Motor faders keep following 
 | Top 1 / 2 | GO / STOP-BACK |
 | Top 3 / 4 | Fader page down / up |
 | Top 5 / 6 / 7 | Colour / focus / beam palettes (tap to toggle) |
+| Top 5 + 6 together | Programming keypad on / off |
 | Top 8 (hold) | Fader page overview, tap a pad to jump |
+
+</td></tr>
+<tr><th colspan="2">Akai Fire</th></tr>
+<tr valign="top"><td colspan="2">
+
+| Control | Does |
+| --- | --- |
+| Pads, columns 1–10 | Virtual faders 1–10 (bottom to top: 0%, 50%, 75%, 100%) |
+| Pads, columns 11–15, top row | Bump 1–5 |
+| Pads, columns 11–15, second row | Bump 6–10 |
+| Other pads in columns 11–16 | Macros 1–14 |
+| Volume / Pan / Filter / Resonance knobs | Intensity / pan / tilt / zoom of the selection |
+| Select knob | Fader page (push = Enter) |
+| Play / Stop | GO / STOP-BACK |
+| Pattern ▲▼, Grid ◀▶ | Fader page |
+| Step / Note / Drum | Colour / focus / beam palettes (tap to toggle) |
+| Perform (hold) | Fader page overview |
+| Rec / Pattern / Browser | Record / Update / Clear |
+| Bank (mode button) | Programming keypad on / off. Number pad on the left; switch sides in Mapping options |
+| Mode lights | Mixer = faders, User 1 = programming keypad, User 2 = palettes or page overview |
+| Lights beside Mute 1–4 | Eos connection / cue waiting (flashes green) or fading (red) / channels selected / surface locked. Change them in Mapping options |
+| Solo 1–4 | Highlight / Rem Dim / Home / Sneak |
+| Screen | Page, selection, current and next cue with a progress bar; touch a knob to see its value; the command line in keypad mode; LOCKED and the show name (scrolling if long) when locked |
 
 </td></tr>
 </table>
@@ -77,12 +102,18 @@ While locked, nothing on the surface does anything. Motor faders keep following 
 ## ✨ Features
 
 - **Motor faders that behave.** Faders follow changes made on the console, never fight your hand, and come up at the right level after a page or layer change. Faders without motors use pickup so nothing jumps.
+- **GO flashes green** on the Launchpad and Fire while a cue is waiting to go.
 - **Bumps** flash a fader to full and put it back on release.
 - **Fixture control.** Pan/tilt, zoom, colour and beam on encoders, using whatever wheels Eos lists for the selection, so it works with any fixture. The X-Touch's layer B puts the selection's intensity and colour mix on the faders.
 - **Launchpad virtual faders.** Columns of pads light to the Eos level, with colours you choose per fader.
+- **Akai Fire screen.** The Fire's OLED shows the fader page, selection, current and next cue, the value of any knob you touch, and the command line in keypad mode. When locked it shows LOCKED and the show name.
+- **Akai Fire in the Live view.** The whole Fire is drawn as it sits on the desk, with every button, knob, light and the screen. Click anything to press it (click the Select dial to push it).
+- **Akai Fire status lights.** The four little lights beside the mute buttons show Eos connection, a cue waiting or fading, channels selected and the surface lock. Pick what each one shows in Mapping options.
+- **Programming keypad.** Turn the Launchpad or Fire grid into an old-style number pad with colour-coded Eos keys (Thru, @, Full, Out, Chan, Group, Cue, Record, Update, palettes and more). The command line shows in the app and on the Fire's screen. The layout lives in the mapping file (`when = "keypad"`), so you can change it.
 - **Quick-select pages.** Swap the Launchpad grid to colour, focus or beam palettes, presets, or an overview of every fader page.
 - **Surface lock**, linked to the console's own lock.
 - **Playback.** The current and next cue of the selected cue list, with progress.
+- **Show and user.** The top bar shows the Eos user the bridge acts as (click to switch). Eos doesn't share user labels over OSC, so give users names in Setup. The show name comes from Eos, without the save timestamp.
 - **Runs in the background.** Close the window and the bridge keeps going behind a tray icon.
 - **Safe quit.** Motor faders go to zero; Eos faders are left alone unless you ask.
 - **Your mappings.** Change anything in the app, learn controls by touching them, and keep a mapping per show.
@@ -91,6 +122,8 @@ While locked, nothing on the surface does anything. Motor faders keep following 
 | --- | --- |
 | <img src="docs/screenshots/launchpad-locked.png" alt="Launchpad locked" width="400"> | <img src="docs/screenshots/mapping.png" alt="Mapping editor" width="400"> |
 
+<img src="docs/screenshots/akai-fire.png" alt="The Akai Fire in the Live view" width="820">
+
 ### Supported surfaces
 
 | Surface | Status |
@@ -98,7 +131,7 @@ While locked, nothing on the surface does anything. Motor faders keep following 
 | Behringer X-Touch Compact | ✅ Tested |
 | Novation Launchpad MK2 | ✅ Tested |
 | Novation Launchpad X, Mini MK3, Pro MK3 | 🧪 Same mapping, not yet tested on hardware |
-| Akai Fire | 🔜 Coming soon |
+| Akai Fire | 🧪 In testing on hardware (pads, screen, lights and keypad working) |
 
 ---
 
@@ -131,7 +164,7 @@ UDP also works remotely: Eos's OSC TX IP must be the bridge computer's IP (Setup
 ```text
 eos-bridge                         open the app
 eos-bridge --demo                  preview with animated sample data (no hardware needed)
-eos-bridge --demo launchpad-mk2    the same, with a Launchpad
+eos-bridge --demo launchpad-mk2    the same, with a Launchpad (or akai-fire)
 eos-bridge --headless              run with saved settings and no window (Ctrl+C quits safely)
 eos-bridge --list-ports            list MIDI ports and supported surfaces
 eos-bridge --export-mapping xtouch-compact my-show.eosmap
@@ -187,6 +220,17 @@ colors = ["#ff2a6d", "#7b2cff", "#05d9e8"]   # padlock gradient
 speed = 0.4                    # gradient cycles per second
 follow_eos = true              # lock/unlock with the console
 lock_eos = true                # locking here locks the console too
+
+# Optional: programming keypad (pads bound with when = "keypad")
+[keypad]
+chord = ["button.top.5", "button.top.6"]   # press together to show / hide it
+side = "left"                  # Akai Fire: number pad on the "left" or "right"
+```
+
+On the Akai Fire, `lights` (a top-level key, before any `[table]`) picks what the four lights beside the mute buttons show, top first: `eos`, `cue`, `selection`, `lock`, `keypad` or `off`.
+
+```toml
+lights = ["eos", "cue", "selection", "lock"]
 ```
 
 Available actions:
@@ -199,7 +243,9 @@ Available actions:
 - `{ cmd = "Chan 1 Full Enter" }`
 - `{ osc = "/eos/...", args = [...] }`
 - `{ strip = N }`: a range of pads that together make fader N (add `step`/`steps` to set levels by hand)
-- `{ mode = "color_palettes" }`: switch the pad grid to a quick-select mode. Modes: `color_palettes`, `focus_palettes`, `beam_palettes`, `intensity_palettes`, `presets`, `pages`. Add `hold = true` to show it only while the button is held.
+- `{ mode = "color_palettes" }`: switch the pad grid to a quick-select mode. Modes: `color_palettes`, `focus_palettes`, `beam_palettes`, `intensity_palettes`, `presets`, `pages`, `keypad`. Add `hold = true` to show it only while the button is held.
+
+`when` limits a binding to `fixture_selected`, `nothing_selected` or `keypad` (only while the programming keypad is showing).
 
 Any control the app doesn't name can be used as `cc.N` or `note.N`. See `mappings/` for the built-in defaults.
 
@@ -230,7 +276,7 @@ cargo run --release      # build and start the app
 cargo test               # run the tests
 ```
 
-To get automatic builds, move `ci/rust-build.yml` to `.github/workflows/`. Every push to `rust-rewrite` then builds Windows, macOS and Linux binaries, downloadable from the workflow run on GitHub.
+To get automatic builds, move `ci/rust-build.yml` to `.github/workflows/`. Every push to `main` or `rust-rewrite` then builds Windows, macOS and Linux binaries, downloadable from the workflow run on GitHub (or run it by hand from the Actions tab).
 
 ### Code layout
 
@@ -240,6 +286,9 @@ src/
   engine.rs          bridge behaviour (pickup, motors, bumps, paging, encoders) + runner
   engine_modes.rs    Launchpad pad modes (palettes, fader page overview)
   engine_lock.rs     surface lock and the padlock animation
+  engine_screen.rs   when to redraw and send the Akai Fire screen
+  engine_lights.rs   Akai Fire status lights
+  screen.rs          draws the 128 x 64 status screen
   eos.rs             OSC commands and parsing of what Eos sends back
   discover.rs        finding Eos consoles on the network
   mapping.rs         .eosmap format: parsing, ranges, validation, saving
