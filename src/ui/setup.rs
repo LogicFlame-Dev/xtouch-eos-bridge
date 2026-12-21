@@ -97,6 +97,9 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                     }
                 });
 
+                cols[0].add_space(14.0);
+                widgets::card(&mut cols[0], "Programming surface", |ui| prog_card(app, ui));
+
                 // ---- Eos -------------------------------------------------------
                 widgets::card(&mut cols[1], "Eos console", |ui| eos_card(app, ui));
             });
@@ -112,7 +115,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                 ui.add_enabled_ui(tray, |ui| {
                     ui.checkbox(
                         &mut background,
-                        "Keep running in the background when the window is closed (open it again from the tray icon)",
+                        "Keep the bridge running in the background when the window is closed (open it again from the tray icon). When it's stopped, closing quits.",
                     )
                 });
                 app.settings.quit_on_close = !background;
@@ -136,6 +139,109 @@ pub fn show(app: &mut App, ui: &mut Ui) {
         });
     if app.settings != before {
         app.save_settings();
+    }
+}
+
+/// A second surface (Fire, Launchpad) that stays on the programming keypad
+/// beside the main surface.
+fn prog_card(app: &mut App, ui: &mut Ui) {
+    use crate::settings::{prog_capable, ProgSurface};
+    ui.label(
+        RichText::new(
+            "Use an Akai Fire or Launchpad as a programming keypad beside the main surface. \
+             It always shows the keypad, leaves faders to the main surface, and locks with it.",
+        )
+        .size(12.0)
+        .color(FAINT),
+    );
+    ui.add_space(6.0);
+    let current = app
+        .settings
+        .prog
+        .as_ref()
+        .and_then(|p| p.device())
+        .map_or("None", |d| d.name);
+    let mut chosen: Option<Option<&'static str>> = None;
+    egui::ComboBox::from_id_salt("prog_device")
+        .width(ui.available_width())
+        .selected_text(current)
+        .show_ui(ui, |ui| {
+            if ui
+                .selectable_label(app.settings.prog.is_none(), "None")
+                .clicked()
+            {
+                chosen = Some(None);
+            }
+            for d in app.devices.iter().filter(|d| prog_capable(d)) {
+                let sel = app.settings.prog.as_ref().is_some_and(|p| p.device == d.id);
+                if ui.selectable_label(sel, d.name).clicked() {
+                    chosen = Some(Some(d.id));
+                }
+            }
+        });
+    match chosen {
+        Some(None) => app.settings.prog = None,
+        Some(Some(id)) if app.settings.prog.as_ref().is_none_or(|p| p.device != id) => {
+            let d = crate::devices::find(id).unwrap();
+            // Pick its ports, avoiding the main surface's.
+            let free = |ports: &[String], taken: &Option<String>| {
+                let others: Vec<String> = ports
+                    .iter()
+                    .filter(|p| Some(*p) != taken.as_ref())
+                    .cloned()
+                    .collect();
+                crate::midi::best_port(&others, &d)
+            };
+            app.settings.prog = Some(ProgSurface {
+                device: id.to_string(),
+                midi_in: free(&app.ports_in, &app.settings.midi_in),
+                midi_out: free(&app.ports_out, &app.settings.midi_out),
+                mapping: None,
+            });
+        }
+        _ => {}
+    }
+    let (ports_in, ports_out) = (app.ports_in.clone(), app.ports_out.clone());
+    let Some(p) = app.settings.prog.as_mut() else {
+        return;
+    };
+    ui.add_space(8.0);
+    port_combo(ui, "MIDI input", "prog_midi_in", &ports_in, &mut p.midi_in);
+    port_combo(
+        ui,
+        "MIDI output",
+        "prog_midi_out",
+        &ports_out,
+        &mut p.midi_out,
+    );
+    if p.midi_in.is_some() && p.midi_in == app.settings.midi_in {
+        ui.label(RichText::new("That's the main surface's port. Pick the other one.").color(RED));
+    }
+    // Two pad surfaces: either can be the main one.
+    let main_is_pads = app.device().is_some_and(|d| prog_capable(&d));
+    ui.add_space(4.0);
+    let swap = ui
+        .add_enabled(
+            main_is_pads,
+            egui::Button::new("⇄  Make this the main surface"),
+        )
+        .on_hover_text("Swap: this surface runs the faders, the main one becomes the keypad")
+        .on_disabled_hover_text("Only a pad surface (Fire, Launchpad) can be the keypad");
+    if swap.clicked() {
+        let p = app.settings.prog.take().unwrap();
+        let s = &mut app.settings;
+        app.settings.prog = Some(ProgSurface {
+            device: s.device.clone().unwrap_or_default(),
+            midi_in: s.midi_in.take(),
+            midi_out: s.midi_out.take(),
+            mapping: s.mapping.take(),
+        });
+        let s = &mut app.settings;
+        s.device = Some(p.device);
+        s.midi_in = p.midi_in;
+        s.midi_out = p.midi_out;
+        s.mapping = p.mapping;
+        app.load_mapping();
     }
 }
 

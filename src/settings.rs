@@ -31,6 +31,46 @@ pub struct Settings {
     /// Eos doesn't send user labels over OSC, so they're typed in here.
     #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub user_names: std::collections::BTreeMap<String, String>,
+    /// A second surface (Akai Fire, Launchpad) used as a programming keypad
+    /// beside the main one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub prog: Option<ProgSurface>,
+}
+
+/// The programming surface: always shows the keypad, leaves faders to the
+/// main surface, and locks with it.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct ProgSurface {
+    pub device: String,
+    pub midi_in: Option<String>,
+    pub midi_out: Option<String>,
+    /// Mapping file for it. `None` = the device's built-in default.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mapping: Option<PathBuf>,
+}
+
+impl ProgSurface {
+    pub fn device(&self) -> Option<DeviceInfo> {
+        devices::find(&self.device)
+    }
+
+    /// Its mapping, loaded and checked.
+    pub fn load_mapping(&self) -> Result<Mapping> {
+        let device = self
+            .device()
+            .ok_or_else(|| anyhow::anyhow!("unknown device {}", self.device))?;
+        let src = match &self.mapping {
+            Some(p) if p.exists() => MappingSource::File(p.clone()),
+            _ => MappingSource::BuiltIn(device.id),
+        };
+        Ok(load_mapping(&src, &device)?.for_programming())
+    }
+}
+
+/// Surfaces that can be a programming keypad (they have a pad grid).
+pub fn prog_capable(d: &DeviceInfo) -> bool {
+    d.grid.is_some()
 }
 
 impl Settings {

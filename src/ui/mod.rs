@@ -49,6 +49,10 @@ pub struct App {
     /// Settings the running bridge was started with.
     running_settings: Option<Settings>,
     status: Shared,
+    /// The programming surface's status (pads, screen, lights).
+    pub prog_status: Shared,
+    /// The programming surface's mapping, while it runs.
+    pub prog_mapping: Option<Mapping>,
     bridge: Option<BridgeHandle>,
     pub tab: Tab,
     pub devices: Vec<DeviceInfo>,
@@ -88,6 +92,8 @@ impl App {
             settings: Settings::load(),
             running_settings: None,
             status: Arc::new(Mutex::new(Status::default())),
+            prog_status: Arc::new(Mutex::new(Status::default())),
+            prog_mapping: None,
             bridge: None,
             tab: Tab::Live,
             devices: devices::registry(),
@@ -165,7 +171,7 @@ impl App {
         let step = self
             .mapping
             .as_ref()
-            .and_then(|m| m.bindings.iter().find(|b| b.control == control))
+            .and_then(|m| m.bindings.iter().find(|b| b.control == control && !b.shift))
             .map(|b| b.action.clone());
         if let Some(crate::mapping::Action::Mode { mode, .. }) = &step {
             // Demo: clicking a mode button toggles it (holds can't be held with a click).
@@ -191,6 +197,20 @@ impl App {
     }
 
     fn start_demo(&mut self, device: &str) {
+        // `main+prog`, e.g. `xtouch-compact+akai-fire`: a programming surface too.
+        let (device, prog) = device.split_once('+').unwrap_or((device, ""));
+        if let Some(p) = crate::devices::find(prog) {
+            let port = Some(format!("{} (demo)", p.name));
+            let ps = crate::settings::ProgSurface {
+                device: p.id.into(),
+                midi_in: port.clone(),
+                midi_out: port,
+                mapping: None,
+            };
+            self.prog_mapping = ps.load_mapping().ok();
+            self.settings.prog = Some(ps);
+            lock(&self.prog_status).running = true;
+        }
         let info = crate::devices::find(device)
             .or_else(|| crate::devices::find("xtouch-compact"))
             .expect("built-in device");
@@ -439,6 +459,68 @@ impl App {
                 .entry(c.into())
                 .or_insert(now - Duration::from_secs(5));
         }
+        // Demo programming surface: the keypad, with the main surface's Eos state.
+        let prog = self.settings.prog.as_ref().and_then(|p| p.device());
+        if let (Some(info), Some(m)) = (prog, &self.prog_mapping) {
+            let g = info.grid.unwrap_or((8, 8));
+            let mut p = lock(&self.prog_status);
+            p.running = true;
+            p.eos_last_rx = Some(now);
+            p.pad_mode = "keypad".into();
+            p.locked = st.locked;
+            p.cmd_line = st.cmd_line.clone();
+            p.selected = st.selected;
+            if ((t * 10.0) as u32).is_multiple_of(30) || p.activity.is_empty() {
+                let c = ["pad.3.2", "pad.2.5", "button.play", "pad.4.9"][(t as usize / 3) % 4];
+                p.activity.insert(c.into(), now);
+                p.last_control = Some((
+                    crate::devices::ControlEvent {
+                        control: c.into(),
+                        kind: crate::devices::EventKind::Press,
+                    },
+                    now,
+                ));
+            }
+            p.lights = st.lights.clone();
+            p.surface.clear();
+            for b in &m.bindings {
+                if let (Some(c), false) = (b.color, b.control.starts_with("pad.")) {
+                    p.surface.insert(b.control.clone(), c);
+                }
+            }
+            for slot in 0..(g.0 as u32 * g.1 as u32).min(64) {
+                let pad = crate::engine::modes::slot_pad(slot, g);
+                let c = m
+                    .keypad_binding(&pad, g.1)
+                    .and_then(|b| b.color)
+                    .unwrap_or(0);
+                p.surface.insert(pad, c);
+            }
+            p.surface_rgb = if st.locked {
+                let cfg = &m.file.lock;
+                crate::engine::surface_lock::icon_frame_in(g, &cfg.rgb_stops(), cfg.speed, t)
+                    .into_iter()
+                    .collect()
+            } else {
+                Default::default()
+            };
+            if info.id == "akai-fire" {
+                p.screen = crate::screen::render(&crate::screen::View {
+                    page: st.page,
+                    selected: st.selected,
+                    eos_online: true,
+                    locked: st.locked,
+                    show: st.show_name.clone(),
+                    scroll: (t * 1000.0 / 60.0) as u32 * 2,
+                    cmd: Some(st.cmd_line.clone()),
+                    cue: st.cue_active.clone(),
+                    next: st.cue_pending.clone(),
+                    progress: st.cue_progress,
+                    mode: crate::mapping::mode_name("keypad").to_string(),
+                    knob: None,
+                });
+            }
+        }
     }
 
     pub fn toast(&mut self, text: impl Into<String>, color: Color32) {
@@ -550,6 +632,7 @@ impl App {
             midi_out: self.settings.midi_out.clone().unwrap(),
             eos: self.settings.eos.clone(),
             mapping: self.mapping.clone().unwrap(),
+            prog: self.prog_config(),
         };
         {
             let mut st = lock(&self.status);
@@ -564,6 +647,68 @@ impl App {
         ));
         self.running_settings = Some(self.settings.clone());
         self.save_settings();
+    }
+
+    /// The programming surface to start beside the main one, if it's set up
+    /// and plugged in. Problems go to the log; the main surface starts anyway.
+    fn prog_config(&mut self) -> Option<engine::ProgConfig> {
+        let p = self.settings.prog.clone()?;
+        let info = p.device()?;
+        let warn = |app: &mut App, why: String| {
+            lock(&app.status).push_log(engine::LogKind::Warn, why);
+            None
+        };
+        let (Some(midi_in), Some(midi_out)) = (p.midi_in.clone(), p.midi_out.clone()) else {
+            return warn(
+                self,
+                format!(
+                    "Programming surface {}: choose its MIDI ports in Setup",
+                    info.name
+                ),
+            );
+        };
+        if !self.ports_in.contains(&midi_in) || !self.ports_out.contains(&midi_out) {
+            return warn(
+                self,
+                format!("Programming surface {} isn't plugged in", info.name),
+            );
+        }
+        if self.settings.midi_in.as_deref() == Some(midi_in.as_str()) {
+            return warn(
+                self,
+                "The programming surface uses the main surface's MIDI port".into(),
+            );
+        }
+        let mapping = match p.load_mapping() {
+            Ok(m) => m,
+            Err(e) => return warn(self, format!("Programming surface mapping: {e:#}")),
+        };
+        self.prog_mapping = Some(mapping.clone());
+        Some(engine::ProgConfig {
+            device: info.id,
+            midi_in,
+            midi_out,
+            mapping,
+            status: self.prog_status.clone(),
+        })
+    }
+
+    /// Whether a programming surface is running beside the main one.
+    pub fn prog_running(&self) -> bool {
+        self.settings.prog.is_some() && lock(&self.prog_status).running
+    }
+
+    /// Press and release a control on the programming surface from the screen.
+    pub fn press_prog_control(&mut self, control: &str) {
+        use crate::devices::{ControlEvent, EventKind};
+        if let Some(b) = &self.bridge {
+            for kind in [EventKind::Press, EventKind::Release] {
+                b.send(Command::ProgControl(ControlEvent {
+                    control: control.to_string(),
+                    kind,
+                }));
+            }
+        }
     }
 
     pub fn has_tray(&self) -> bool {
@@ -588,6 +733,7 @@ impl App {
         if let Some(mut b) = self.bridge.take() {
             b.stop();
         }
+        lock(&self.prog_status).running = false;
         self.running_settings = None;
     }
 
@@ -599,6 +745,7 @@ impl App {
                     || r.device != self.settings.device
                     || r.midi_in != self.settings.midi_in
                     || r.midi_out != self.settings.midi_out
+                    || r.prog != self.settings.prog
             }
             _ => false,
         }
@@ -769,24 +916,41 @@ impl App {
             let target = if compact { String::new() } else { target };
             widgets::pill(ui, eos_col, eos_txt, &target, running && st.eos_online());
 
-            let dev = self.device().map(|d| d.name).unwrap_or("No surface");
-            // Narrow windows drop the maker's name ("Novation Launchpad MK2").
-            let dev = if compact {
+            // Narrow windows, and two surfaces, drop the maker's name.
+            let short = |n: &'static str| {
                 ["Novation ", "Behringer ", "Akai "]
                     .iter()
-                    .find_map(|m| dev.strip_prefix(m))
-                    .unwrap_or(dev)
-            } else {
-                dev
+                    .find_map(|m| n.strip_prefix(m))
+                    .unwrap_or(n)
             };
+            let dev = self.device().map(|d| d.name).unwrap_or("No surface");
+            let prog = self.settings.prog.as_ref().and_then(|p| p.device());
+            let prog_up = self.prog_running();
             let (sc, stxt) = if running && st.running {
-                (GREEN, "Connected")
+                match (&prog, prog_up) {
+                    (Some(_), false) => (ACCENT, "Keypad not connected"),
+                    _ => (GREEN, "Connected"),
+                }
             } else if st.error.is_some() {
                 (RED, "Error")
             } else {
                 (FAINT, "Idle")
             };
-            widgets::pill(ui, sc, dev, if compact { "" } else { stxt }, false);
+            let label = match &prog {
+                Some(p) => format!("{} + {}", short(dev), short(p.name)),
+                None if compact => short(dev).to_string(),
+                None => dev.to_string(),
+            };
+            let tip = match &prog {
+                Some(p) => format!(
+                    "Main surface: {dev}\nProgramming keypad: {} ({})",
+                    p.name,
+                    if prog_up { "connected" } else if running { "not connected, see Log" } else { "idle" }
+                ),
+                None => format!("Surface: {dev}"),
+            };
+            widgets::pill(ui, sc, &label, if compact || prog.is_some() { "" } else { stxt }, false)
+                .on_hover_text(tip);
 
             if running {
                 widgets::pill(ui, ACCENT, &format!("Page {}", st.page), "", false);
@@ -844,7 +1008,7 @@ impl App {
             }
 
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let close_tip = if self.tray.is_some() && !self.settings.quit_on_close {
+                let close_tip = if self.tray.is_some() && !self.settings.quit_on_close && running {
                     "Close (the bridge keeps running in the tray)"
                 } else {
                     "Quit"
@@ -945,6 +1109,16 @@ impl App {
             let small = |t: String| RichText::new(t).size(11.5).color(FAINT);
             ui.label(small(format!("OSC out {}  ·  in {}", st.osc_tx, st.osc_rx)));
             ui.label(small(format!("Mapping: {}", self.mapping_src.label())));
+            if let Some(p) = &self.settings.prog {
+                let name = p.device().map_or("Keypad", |d| d.name);
+                let src = match &p.mapping {
+                    Some(f) => f
+                        .file_stem()
+                        .map_or("file".into(), |s| s.to_string_lossy().to_string()),
+                    None => "Built-in default".into(),
+                };
+                ui.label(small(format!("{name}: {src}")));
+            }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.label(small(format!("v{}", env!("CARGO_PKG_VERSION"))));
             });
@@ -998,11 +1172,13 @@ impl eframe::App for App {
         if lock(&self.status).quit_requested {
             self.quit(ctx);
         }
-        // Closing the window hides it; the bridge keeps running behind the tray icon.
+        // Closing the window while the bridge runs hides it; the bridge keeps
+        // going behind the tray icon. Stopped, close just quits.
         if ctx.input(|i| i.viewport().close_requested())
             && !self.quitting
             && self.tray.is_some()
             && !self.settings.quit_on_close
+            && self.is_running()
         {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));

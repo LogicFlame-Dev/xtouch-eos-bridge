@@ -205,7 +205,9 @@ color_active = "white"
 # --- Console keys on the spare buttons ---------------------------------------
 # REC = Record, PATTERN = Update, BROWSER = Clear, push Select = Enter,
 # solo 1-4 = Highlight, Rem Dim, Home, Sneak.
-# SHIFT and ALT are kept free for the lock sequence.
+# SHIFT and ALT also make up the lock sequence. SHIFT + Clear (BROWSER,
+# or the keypad's Clear pad) wipes the programmer: every channel with manual
+# data is selected and sneaked back to its cue / home values.
 [[bind]]
 control = "button.rec"
 label = "Record"
@@ -228,6 +230,12 @@ color = "green"
 color_active = "white"
 
 [[bind]]
+control = "button.browser"
+label = "Clear all"
+shift = true
+action = { cmd = "Select_Manual Sneak#" }
+
+[[bind]]
 control = "button.select"
 label = "Enter"
 action = { key = "enter" }
@@ -238,6 +246,17 @@ control = "button.bank"
 label = "Programming keypad"
 action = { mode = "keypad" }
 color = "red"
+color_active = "white"
+
+# In the programming keypad, ALT flips to the selection's attributes (as Eos
+# lists them on its encoders): tap one to put it and the next three on the 4
+# knobs. The bottom row is Eos's softkeys (Fan and the rest) with More SK at
+# the right end. ALT again goes back to the keypad.
+[[bind]]
+control = "button.alt"
+label = "Attributes"
+action = { mode = "attributes" }
+color = "off"
 color_active = "white"
 
 [[bind]]
@@ -304,8 +323,9 @@ color_active = "white"
 # Number pad (Clear, 0, . on the bottom row), then + - Thru Enter,
 # @ Full Out Level, +% -% Home Sneak, Chan Group Cue Sub, palettes, presets,
 # Record Update Delete Copy To, Label Time Go To Cue Undo, Live Blind Last Next,
-# Highlight Rem Dim Select Last. Pads bound `when = "keypad"` only work, and
-# only light, while the keypad shows.
+# Highlight Rem Dim Select Last. Blank columns (7, 9 and 12) space the groups
+# out. Pads bound `when = "keypad"` only work, and only light, while the keypad
+# shows.
 
 [[bind]]
 control = "pad.4.1"
@@ -356,7 +376,7 @@ color = "amber"
 color_active = "white"
 
 [[bind]]
-control = "pad.4.7"
+control = "pad.4.8"
 label = "Chan"
 when = "keypad"
 action = { key = "chan" }
@@ -364,7 +384,7 @@ color = "blue"
 color_active = "white"
 
 [[bind]]
-control = "pad.4.8"
+control = "pad.4.10"
 label = "Int Pal"
 when = "keypad"
 action = { key = "intensity_palette" }
@@ -372,7 +392,7 @@ color = "purple"
 color_active = "white"
 
 [[bind]]
-control = "pad.4.9"
+control = "pad.4.11"
 label = "Preset"
 when = "keypad"
 action = { key = "preset" }
@@ -380,7 +400,7 @@ color = "purple"
 color_active = "white"
 
 [[bind]]
-control = "pad.4.10"
+control = "pad.4.13"
 label = "Record"
 when = "keypad"
 action = { key = "record" }
@@ -388,7 +408,7 @@ color = "red"
 color_active = "white"
 
 [[bind]]
-control = "pad.4.11"
+control = "pad.4.14"
 label = "Label"
 when = "keypad"
 action = { key = "label" }
@@ -396,7 +416,7 @@ color = "cyan"
 color_active = "white"
 
 [[bind]]
-control = "pad.4.12"
+control = "pad.4.15"
 label = "Live"
 when = "keypad"
 action = { key = "live" }
@@ -404,7 +424,7 @@ color = "lime"
 color_active = "white"
 
 [[bind]]
-control = "pad.4.13"
+control = "pad.4.16"
 label = "Highlight"
 when = "keypad"
 action = { key = "highlight" }
@@ -460,7 +480,7 @@ color = "amber"
 color_active = "white"
 
 [[bind]]
-control = "pad.3.7"
+control = "pad.3.8"
 label = "Group"
 when = "keypad"
 action = { key = "group" }
@@ -468,7 +488,7 @@ color = "blue"
 color_active = "white"
 
 [[bind]]
-control = "pad.3.8"
+control = "pad.3.10"
 label = "Color Pal"
 when = "keypad"
 action = { key = "color_palette" }
@@ -476,7 +496,7 @@ color = "purple"
 color_active = "white"
 
 [[bind]]
-control = "pad.3.9"
+control = "pad.3.11"
 label = "Macro"
 when = "keypad"
 action = { key = "macro" }
@@ -484,7 +504,7 @@ color = "purple"
 color_active = "white"
 
 [[bind]]
-control = "pad.3.10"
+control = "pad.3.13"
 label = "Update"
 when = "keypad"
 action = { key = "update" }
@@ -492,7 +512,7 @@ color = "deep_orange"
 color_active = "white"
 
 [[bind]]
-control = "pad.3.11"
+control = "pad.3.14"
 label = "Time"
 when = "keypad"
 action = { key = "time" }
@@ -500,7 +520,7 @@ color = "cyan"
 color_active = "white"
 
 [[bind]]
-control = "pad.3.12"
+control = "pad.3.15"
 label = "Blind"
 when = "keypad"
 action = { key = "blind" }
@@ -508,7 +528,7 @@ color = "lime"
 color_active = "white"
 
 [[bind]]
-control = "pad.3.13"
+control = "pad.3.16"
 label = "Rem Dim"
 when = "keypad"
 action = { key = "rem_dim" }
@@ -564,7 +584,7 @@ color = "yellow"
 color_active = "white"
 
 [[bind]]
-control = "pad.2.7"
+control = "pad.2.8"
 label = "Cue"
 when = "keypad"
 action = { key = "cue" }
@@ -572,7 +592,7 @@ color = "blue"
 color_active = "white"
 
 [[bind]]
-control = "pad.2.8"
+control = "pad.2.10"
 label = "Focus Pal"
 when = "keypad"
 action = { key = "focus_palette" }
@@ -580,7 +600,7 @@ color = "purple"
 color_active = "white"
 
 [[bind]]
-control = "pad.2.9"
+control = "pad.2.11"
 label = "Address"
 when = "keypad"
 action = { key = "address" }
@@ -588,7 +608,7 @@ color = "purple"
 color_active = "white"
 
 [[bind]]
-control = "pad.2.10"
+control = "pad.2.13"
 label = "Delete"
 when = "keypad"
 action = { key = "delete" }
@@ -596,7 +616,7 @@ color = "dim_red"
 color_active = "white"
 
 [[bind]]
-control = "pad.2.11"
+control = "pad.2.14"
 label = "Go To Cue"
 when = "keypad"
 action = { key = "go_to_cue" }
@@ -604,7 +624,7 @@ color = "cyan"
 color_active = "white"
 
 [[bind]]
-control = "pad.2.12"
+control = "pad.2.15"
 label = "Last"
 when = "keypad"
 action = { key = "last" }
@@ -612,7 +632,7 @@ color = "lime"
 color_active = "white"
 
 [[bind]]
-control = "pad.2.13"
+control = "pad.2.16"
 label = "Select Last"
 when = "keypad"
 action = { key = "select_last" }
@@ -626,6 +646,13 @@ when = "keypad"
 action = { key = "clear_cmd" }
 color = "red"
 color_active = "white"
+
+[[bind]]
+control = "pad.1.1"
+label = "Clear all"
+when = "keypad"
+shift = true
+action = { cmd = "Select_Manual Sneak#" }
 
 [[bind]]
 control = "pad.1.2"
@@ -668,7 +695,7 @@ color = "yellow"
 color_active = "white"
 
 [[bind]]
-control = "pad.1.7"
+control = "pad.1.8"
 label = "Sub"
 when = "keypad"
 action = { key = "sub" }
@@ -676,7 +703,7 @@ color = "blue"
 color_active = "white"
 
 [[bind]]
-control = "pad.1.8"
+control = "pad.1.10"
 label = "Beam Pal"
 when = "keypad"
 action = { key = "beam_palette" }
@@ -684,7 +711,7 @@ color = "purple"
 color_active = "white"
 
 [[bind]]
-control = "pad.1.9"
+control = "pad.1.11"
 label = "Part"
 when = "keypad"
 action = { key = "part" }
@@ -692,7 +719,7 @@ color = "purple"
 color_active = "white"
 
 [[bind]]
-control = "pad.1.10"
+control = "pad.1.13"
 label = "Copy To"
 when = "keypad"
 action = { key = "copy_to" }
@@ -700,7 +727,7 @@ color = "orange"
 color_active = "white"
 
 [[bind]]
-control = "pad.1.11"
+control = "pad.1.14"
 label = "Undo"
 when = "keypad"
 action = { key = "undo" }
@@ -708,7 +735,7 @@ color = "cyan"
 color_active = "white"
 
 [[bind]]
-control = "pad.1.12"
+control = "pad.1.15"
 label = "Next"
 when = "keypad"
 action = { key = "next" }

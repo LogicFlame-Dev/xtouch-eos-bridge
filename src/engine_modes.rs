@@ -75,6 +75,61 @@ pub fn colour_for_label(label: &str) -> u8 {
         )
 }
 
+/// Knobs the attributes page drives.
+const ATTR_KNOBS: usize = 4;
+/// Softkeys on the attributes page (Eos has 6 on each of 2 pages).
+const SOFTKEYS: u32 = 12;
+
+/// What a pad does on the attributes page: the top rows are the selection's
+/// attributes, the bottom row Eos's softkeys with More SK in the corner.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum AttrPad {
+    /// The n-th attribute (in Eos's encoder order).
+    Wheel(usize),
+    Softkey(u32),
+    MoreSk,
+    Blank,
+}
+
+pub fn attr_pad(slot: u32, (rows, cols): (u8, u8)) -> AttrPad {
+    let (rows, cols) = (rows as u32, cols as u32);
+    let bottom = (rows - 1) * cols;
+    if slot < bottom {
+        return AttrPad::Wheel(slot as usize);
+    }
+    let col = slot - bottom;
+    if col == cols - 1 {
+        AttrPad::MoreSk
+    } else if col < SOFTKEYS.min(cols - 2) {
+        AttrPad::Softkey(col + 1)
+    } else {
+        AttrPad::Blank
+    }
+}
+
+/// A colour for an Eos attribute, by its family (intensity, focus, colour,
+/// image, beam, shutter), guessed from the encoder name Eos shows.
+pub fn attr_colour(name: &str) -> u8 {
+    let l = name.to_ascii_lowercase();
+    let has = |words: &[&str]| words.iter().any(|w| l.contains(w));
+    if has(&["intens"]) {
+        13 // yellow
+    } else if has(&["gobo", "prism", "anim", "effect", "fx"]) {
+        17 // green
+    } else if has(&["shutter", "strobe", "blade", "angle", "frame", "thrust"]) {
+        9 // orange
+    } else if has(&["pan", "tilt", "pos"]) {
+        45 // blue
+    } else if has(&[
+        "red", "green", "blue", "white", "amber", "cyan", "magenta", "yellow", "hue", "sat",
+        "color", "colour", "ct", "lime", "indigo", "uv", "mint",
+    ]) {
+        53 // magenta
+    } else {
+        90 // cyan: zoom, edge, iris, frost and the rest of the beam
+    }
+}
+
 fn kind_colour(kind: &str) -> u8 {
     match kind {
         "fp" => 36,
@@ -138,7 +193,29 @@ impl Core {
         if !press {
             return true;
         }
-        if self.pad_mode == "pages" {
+        if self.pad_mode == "attrs" {
+            match attr_pad(slot, grid) {
+                // Tap an attribute: it goes on knob 1, the next three on knobs 2-4.
+                AttrPad::Wheel(pos) => {
+                    if let Some(&index) = self.wheels.keys().nth(pos) {
+                        self.attr_first = Some(index);
+                        let name = self.wheels[&index].0.clone();
+                        self.log(LogKind::Event, format!("Knobs: {name} and on"));
+                    }
+                }
+                AttrPad::Softkey(n) => {
+                    self.osc(cmd::softkey(n, true));
+                    self.osc(cmd::softkey(n, false));
+                    let label = self.softkeys.get(&n).cloned().unwrap_or_default();
+                    self.log(LogKind::Event, format!("Softkey {n} {label}"));
+                }
+                AttrPad::MoreSk => {
+                    self.osc(cmd::key("more_softkeys"));
+                    self.log(LogKind::Event, "More SK");
+                }
+                AttrPad::Blank => {}
+            }
+        } else if self.pad_mode == "pages" {
             let page = slot + 1;
             let (bank, count) = (self.bank(), self.mapping.file.fader_bank.count);
             self.osc(cmd::fader_bank_page(bank, page, count));
@@ -170,6 +247,17 @@ impl Core {
 
     /// A mode button: hold buttons show the mode while held, others toggle it.
     pub(super) fn mode_button(&mut self, mode: &str, hold: bool, press: bool, now: Instant) {
+        // The attributes page lives inside the programming keypad: it toggles
+        // with the keypad, and does nothing elsewhere.
+        if mode == "attrs" {
+            let next = match (self.pad_mode.as_str(), hold, press) {
+                ("keypad", _, true) => "attrs",
+                ("attrs", false, true) | ("attrs", true, false) => "keypad",
+                _ => return,
+            };
+            self.set_mode(next.into(), now);
+            return;
+        }
         let next = match (hold, press) {
             (true, true) => mode.to_string(),
             (true, false) if self.pad_mode == mode => String::new(),
@@ -183,6 +271,12 @@ impl Core {
 
     pub(super) fn set_mode(&mut self, mode: String, now: Instant) {
         self.screen_dirty(now);
+        // A programming surface goes back to the keypad, not to faders.
+        let mode = if self.prog_only && mode.is_empty() && self.locked.is_none() {
+            "keypad".to_string()
+        } else {
+            mode
+        };
         if mode == self.pad_mode {
             return;
         }
@@ -196,7 +290,7 @@ impl Core {
                 self.static_colours();
                 return;
             }
-            "keypad" => {}
+            "keypad" | "attrs" => {}
             "pages" => {
                 if self
                     .last_scan
@@ -217,6 +311,11 @@ impl Core {
     pub(super) fn draw_mode(&mut self) {
         let mut pads = Vec::with_capacity(64);
         let grid = self.device.grid().unwrap_or((8, 8));
+        let mut labels = std::collections::HashMap::new();
+        // Attributes page: which wheels are on the knobs right now.
+        let names: Vec<(u32, String)> =
+            self.wheels.iter().map(|(i, w)| (*i, w.0.clone())).collect();
+        let first = self.attr_pos();
         for slot in 0..(grid.0 as u32 * grid.1 as u32).min(PAGES) {
             let control = slot_pad(slot, grid);
             let colour = match self.pad_mode.as_str() {
@@ -226,6 +325,31 @@ impl Core {
                     .keypad_binding(&control, grid.1)
                     .and_then(|b| b.color)
                     .unwrap_or(0),
+                "attrs" => match attr_pad(slot, grid) {
+                    AttrPad::Wheel(pos) => match names.get(pos) {
+                        Some((_, name)) => {
+                            labels.insert(control.clone(), name.clone());
+                            if (first..first + ATTR_KNOBS).contains(&pos) {
+                                3 // white: on the knobs
+                            } else {
+                                attr_colour(name)
+                            }
+                        }
+                        None => 0,
+                    },
+                    AttrPad::Softkey(n) => match self.softkeys.get(&n) {
+                        Some(label) => {
+                            labels.insert(control.clone(), label.clone());
+                            2 // grey, like the softkey row on Eos
+                        }
+                        None => 0,
+                    },
+                    AttrPad::MoreSk => {
+                        labels.insert(control.clone(), "More SK".into());
+                        96 // amber
+                    }
+                    AttrPad::Blank => 0,
+                },
                 "pages" => {
                     let page = slot + 1;
                     if page as i32 == self.page {
@@ -244,10 +368,114 @@ impl Core {
             };
             pads.push((control, colour));
         }
+        if self.pad_mode == "attrs" {
+            // The knobs and buttons that change job on this page, for the
+            // on-screen surface. Knobs: "name|value".
+            for n in 0..ATTR_KNOBS {
+                if let Some((name, shown, value, _)) = self.wheels.values().nth(first + n) {
+                    let v = if shown.is_empty() {
+                        value.map(|v| format!("{v:.0}")).unwrap_or_default()
+                    } else {
+                        shown.clone()
+                    };
+                    labels.insert(format!("knob.{}", n + 1), format!("{name}|{v}"));
+                }
+            }
+            for (c, l) in [
+                ("button.pattern_up", "Previous attribute group"),
+                ("button.pattern_down", "Next attribute group"),
+                ("button.grid_left", "More SK"),
+                ("button.grid_right", "More SK"),
+            ] {
+                labels.insert(c.into(), l.into());
+            }
+        }
+        lock(&self.status).pad_labels = labels;
         for (c, v) in pads {
             self.feedback(&c, v);
         }
         self.draw_mode_buttons();
+    }
+
+    /// Move the knobs to the start of the next (`dir` 1) or previous (-1)
+    /// attribute group: intensity, focus, colour, image, beam, shutter.
+    fn attr_group(&mut self, dir: i32) {
+        let names: Vec<(u32, u8)> = self
+            .wheels
+            .iter()
+            .map(|(i, w)| (*i, attr_colour(&w.0)))
+            .collect();
+        if names.is_empty() {
+            return;
+        }
+        // Where each group starts.
+        let starts: Vec<usize> = (0..names.len())
+            .filter(|&p| p == 0 || names[p].1 != names[p - 1].1)
+            .collect();
+        let pos = self.attr_pos();
+        let target = if dir > 0 {
+            starts.iter().copied().find(|&s| s > pos)
+        } else {
+            starts.iter().copied().rev().find(|&s| s < pos)
+        };
+        if let Some(t) = target {
+            self.attr_first = Some(names[t].0);
+            let name = self.wheels[&names[t].0].0.clone();
+            self.log(LogKind::Event, format!("Knobs: {name} and on"));
+            self.draw_mode();
+        }
+    }
+
+    /// Position (in Eos's wheel order) of the attribute on knob 1.
+    pub(super) fn attr_pos(&self) -> usize {
+        self.attr_first
+            .and_then(|i| self.wheels.keys().position(|k| *k == i))
+            .unwrap_or(0)
+    }
+
+    /// On the attributes page, knobs 1-4 turn the chosen Eos wheels, Pattern
+    /// up / down step the knobs through the attribute groups (colour, gobo...)
+    /// and Grid left / right page the softkeys (More SK).
+    /// Returns true if it took the event.
+    pub(super) fn attr_knob(&mut self, ev: &ControlEvent) -> bool {
+        if self.pad_mode != "attrs" {
+            return false;
+        }
+        let buttons = [
+            "button.pattern_up",
+            "button.pattern_down",
+            "button.grid_left",
+            "button.grid_right",
+        ];
+        if buttons.contains(&ev.control.as_str()) {
+            if ev.kind == EventKind::Press {
+                match ev.control.as_str() {
+                    "button.pattern_up" => self.attr_group(-1),
+                    "button.pattern_down" => self.attr_group(1),
+                    _ => {
+                        self.osc(cmd::key("more_softkeys"));
+                        self.log(LogKind::Event, "More SK");
+                    }
+                }
+            }
+            return true;
+        }
+        let Some(n) = ev
+            .control
+            .strip_prefix("knob.")
+            .and_then(|n| n.parse::<usize>().ok())
+            .filter(|n| (1..=ATTR_KNOBS).contains(n))
+        else {
+            return false;
+        };
+        let EventKind::Turn(d) = ev.kind else {
+            return false;
+        };
+        let pos = self.attr_pos() + n - 1;
+        if let Some(&index) = self.wheels.keys().nth(pos) {
+            self.osc(cmd::active_wheel(index, d.clamp(-12, 12), false));
+        }
+        true
     }
 
     /// Mode buttons show `color` normally and `color_active` while their mode is on.
@@ -366,6 +594,7 @@ impl Core {
             self.screen_due,
             self.go_flash_due,
             self.lights_due,
+            self.names_log_due,
         ]
         .into_iter()
         .flatten()
@@ -386,6 +615,21 @@ mod tests {
         assert_eq!(pad_slot_in("pad.4.16", (4, 16)), Some(15));
         assert_eq!(pad_slot_in("pad.1.1", (4, 16)), Some(48));
         assert_eq!(slot_pad(48, (4, 16)), "pad.1.1");
+    }
+
+    #[test]
+    fn attribute_page_layout() {
+        let g = (4, 16);
+        assert_eq!(attr_pad(0, g), AttrPad::Wheel(0));
+        assert_eq!(attr_pad(47, g), AttrPad::Wheel(47));
+        assert_eq!(attr_pad(48, g), AttrPad::Softkey(1));
+        assert_eq!(attr_pad(59, g), AttrPad::Softkey(12));
+        assert_eq!(attr_pad(60, g), AttrPad::Blank);
+        assert_eq!(attr_pad(63, g), AttrPad::MoreSk);
+        assert_eq!(attr_colour("Effect"), 17, "not a colour because of 'ct'");
+        assert_eq!(attr_colour("Color Whl"), 53);
+        assert_eq!(attr_colour("Gobo Ind/Spd"), 17);
+        assert_eq!(attr_colour("Zoom"), 90);
     }
 
     #[test]

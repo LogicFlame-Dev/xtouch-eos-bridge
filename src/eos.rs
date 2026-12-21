@@ -90,6 +90,8 @@ pub enum EosEvent {
     CueText { pending: bool, text: String },
     /// The console was locked or unlocked (`/eos/out/event/locked`).
     Locked(bool),
+    /// A softkey label Eos shows (`/eos/out/softkey/<n>`); empty = no softkey.
+    Softkey { index: u32, label: String },
     /// The users in the show: (user id, console type, console name).
     Users(Vec<EosUser>, String),
 
@@ -442,6 +444,13 @@ pub mod cmd {
     pub fn fader_page(bank: u32, delta: i32) -> OscMessage {
         m(format!("/eos/fader/{bank}/page/{delta}"), vec![])
     }
+    /// Press (`down`) or release softkey 1-12 (6 softkeys on 2 pages).
+    pub fn softkey(index: u32, down: bool) -> OscMessage {
+        m(
+            format!("/eos/softkey/{index}"),
+            vec![OscType::Float(if down { 1.0 } else { 0.0 })],
+        )
+    }
     pub fn key(name: &str) -> OscMessage {
         m(format!("/eos/key/{name}"), vec![])
     }
@@ -715,6 +724,16 @@ pub fn parse(msg: &OscMessage, user: u32) -> Option<EosEvent> {
     }
 
     // Encoder wheels for the selection: /eos/out/active/wheel/<n> = "Hue  [120]", <category>, <value>
+    // Softkey labels: /eos/out/softkey/<n> = "Fan"
+    if let Some(n) = a.strip_prefix("/eos/out/softkey/") {
+        let index = n.parse().ok()?;
+        let label = match msg.args.first() {
+            Some(OscType::String(s)) => s.trim().to_string(),
+            _ => String::new(),
+        };
+        return Some(EosEvent::Softkey { index, label });
+    }
+
     if let Some(n) = a.strip_prefix("/eos/out/active/wheel/") {
         let index = n.parse().ok()?;
         let label = match msg.args.first() {

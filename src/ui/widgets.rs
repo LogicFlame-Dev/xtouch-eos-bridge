@@ -347,15 +347,15 @@ pub fn activity_chip(ui: &mut Ui, text: &str, at: Instant) {
         ui.ctx().request_repaint();
     }
     let fill = CARD_HI.lerp_to_gamma(ACCENT.gamma_multiply(0.55), k);
-    egui::Frame::new()
-        .fill(fill)
-        .corner_radius(CornerRadius::same(6))
-        .inner_margin(egui::Margin::symmetric(8, 3))
-        .show(ui, |ui| {
-            ui.add(
-                egui::Label::new(RichText::new(text).monospace().size(12.0).color(TEXT)).extend(),
-            )
-        });
+    // Allocated in one piece so a wrapping row moves it to the next line.
+    let galley = ui
+        .painter()
+        .layout_no_wrap(text.to_string(), egui::FontId::monospace(12.0), TEXT);
+    let size = galley.size() + vec2(16.0, 6.0);
+    let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+    let p = ui.painter();
+    p.rect_filled(rect, CornerRadius::same(6), fill);
+    p.galley(rect.min + vec2(8.0, 3.0), galley, TEXT);
 }
 
 /// Heading used at the top of each screen.

@@ -54,6 +54,19 @@ impl Core {
     /// The touched knob's name and value, as Eos shows it.
     fn knob_view(&self) -> Option<(String, String)> {
         let (knob, _) = self.knob_shown.as_ref()?;
+        // Attributes page: the knob turns the Eos wheel shown on its pad.
+        if self.pad_mode == "attrs" {
+            let n: usize = knob.strip_prefix("knob.")?.parse().ok()?;
+            let (name, shown, value, _) = self.wheels.values().nth(self.attr_pos() + n - 1)?;
+            let value = if shown.is_empty() {
+                value
+                    .map(|v| format!("{v:.0}"))
+                    .unwrap_or_else(|| "-".into())
+            } else {
+                shown.clone()
+            };
+            return Some((name.clone(), value));
+        }
         let b = self
             .mapping
             .bindings

@@ -146,12 +146,23 @@ impl Mapping {
         if self.file.keypad.side == KeypadSide::Left || used <= NUMPAD_COLS || cols < used {
             return Some(physical.to_string());
         }
+        // A blank column right after the number pad block is a spacer: on the
+        // right it goes between the other keys and the number pad instead.
+        let spacer = !self.bindings.iter().any(|b| {
+            b.when == Condition::Keypad
+                && pad_rc(&b.control).is_some_and(|(_, c)| c == NUMPAD_COLS + 1)
+        });
+        let first = if spacer {
+            NUMPAD_COLS + 2
+        } else {
+            NUMPAD_COLS + 1
+        };
         let c = if p > cols - NUMPAD_COLS {
             p - (cols - NUMPAD_COLS)
         } else {
-            let c = p + NUMPAD_COLS;
+            let c = p + first - 1;
             let c = c.checked_sub(cols - used)?;
-            if c <= NUMPAD_COLS || c > used {
+            if c < first || c > used {
                 return None;
             }
             c
@@ -159,12 +170,28 @@ impl Mapping {
         Some(format!("pad.{r}.{c}"))
     }
 
+    /// The mapping as a programming surface uses it: without the bindings that
+    /// belong to the main surface (faders, fader pads, bumps, fader page).
+    pub fn for_programming(mut self) -> Self {
+        self.bindings.retain(|b| {
+            !matches!(
+                b.action,
+                Action::Fader(_)
+                    | Action::FaderStep { .. }
+                    | Action::Bump(_)
+                    | Action::BankUp
+                    | Action::BankDown
+            )
+        });
+        self
+    }
+
     /// The keypad binding for a physical pad, if the keypad puts a key there.
     pub fn keypad_binding(&self, physical: &str, cols: u8) -> Option<&Binding> {
         let logical = self.keypad_logical(physical, cols)?;
         self.bindings
             .iter()
-            .find(|b| b.control == logical && b.when == Condition::Keypad)
+            .find(|b| b.control == logical && b.when == Condition::Keypad && !b.shift)
     }
 }
 
@@ -391,6 +418,9 @@ pub struct BindSpec {
     pub color: Option<toml::Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub color_active: Option<toml::Value>,
+    /// Only while SHIFT is held; then it replaces the control's usual job.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shift: Option<bool>,
 }
 
 // ---------------------------------------------------------------------------
@@ -576,6 +606,8 @@ pub struct Binding {
     pub when: Condition,
     pub color: Option<u8>,
     pub color_active: Option<u8>,
+    /// Only while SHIFT is held (`button.shift`).
+    pub shift: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -611,6 +643,7 @@ impl Mapping {
                 when: b.when.as_str().map(str::to_string),
                 color: b.color.map(|c| toml::Value::Integer(c as i64)),
                 color_active: b.color_active.map(|c| toml::Value::Integer(c as i64)),
+                shift: b.shift.then_some(true),
             })
             .collect();
         file
@@ -677,6 +710,7 @@ fn resolve_spec(spec: &BindSpec, device: &dyn Device) -> Result<Vec<Binding>> {
             when,
             color,
             color_active,
+            shift: spec.shift.unwrap_or(false),
         });
     }
     Ok(out)
@@ -749,6 +783,7 @@ pub fn mode_name(mode: &str) -> &'static str {
         "ip" => "intensity palettes",
         "preset" => "presets",
         "pages" => "fader pages",
+        "attrs" => "attributes",
         _ => "faders",
     }
 }
@@ -762,6 +797,7 @@ fn mode_key(mode: &str) -> &'static str {
         "bp" => "beam_palettes",
         "ip" => "intensity_palettes",
         "preset" => "presets",
+        "attrs" => "attributes",
         _ => "pages",
     }
 }
@@ -836,7 +872,8 @@ fn parse_action(v: &toml::Value, k: usize, n: usize) -> Result<Action> {
                 "presets" | "preset" => "preset",
                 "pages" | "fader_pages" => "pages",
                 "keypad" | "programming" | "numpad" => "keypad",
-                other => bail!("unknown mode {other:?} (color_palettes, focus_palettes, beam_palettes, intensity_palettes, presets, pages, keypad)"),
+                "attributes" | "attrs" | "parameters" => "attrs",
+                other => bail!("unknown mode {other:?} (color_palettes, focus_palettes, beam_palettes, intensity_palettes, presets, pages, keypad, attributes)"),
             };
             let hold = match t.get("hold") {
                 None => false,
@@ -924,9 +961,10 @@ mod tests {
         let m = Mapping::resolve(file, &dev).unwrap();
         let label = |pad: &str| m.keypad_binding(pad, 8).and_then(|b| b.label.clone());
         assert_eq!(label("pad.8.1").as_deref(), Some("7"));
-        // The Fire: left by default; on the right the first 6 columns
-        // (7 8 9 + @ +%) move to columns 11-16, Chan..Highlight sit in 4-10 and
-        // 1-3 are dark.
+        // The Fire: left by default, with blank spacer columns 7, 9 and 12. On
+        // the right the first 6 columns (7 8 9 + @ +%) move to columns 11-16,
+        // Chan..Highlight sit in 1-9 and the spacer after the number pad
+        // block goes in column 10.
         let dev = crate::devices::akai_fire::Fire::new();
         let file = Mapping::parse(include_str!("../mappings/akai-fire.eosmap")).unwrap();
         let mut m = Mapping::resolve(file, &dev).unwrap();
@@ -937,11 +975,21 @@ mod tests {
         assert_eq!(label(&m, "pad.4.11").as_deref(), Some("7"));
         assert_eq!(label(&m, "pad.1.14").as_deref(), Some("Enter"));
         assert_eq!(label(&m, "pad.4.16").as_deref(), Some("+%"));
-        assert_eq!(label(&m, "pad.4.4").as_deref(), Some("Chan"));
-        assert_eq!(label(&m, "pad.4.10").as_deref(), Some("Highlight"));
-        assert!(label(&m, "pad.4.1").is_none(), "spare columns on the left");
+        assert_eq!(label(&m, "pad.4.1").as_deref(), Some("Chan"));
+        assert!(label(&m, "pad.4.2").is_none(), "spacer after Chan");
+        assert_eq!(label(&m, "pad.4.9").as_deref(), Some("Highlight"));
+        assert!(
+            label(&m, "pad.4.10").is_none(),
+            "spacer before the number pad"
+        );
         m.file.keypad.side = KeypadSide::Left;
         assert_eq!(label(&m, "pad.4.1").as_deref(), Some("7"));
+        assert!(
+            label(&m, "pad.4.7").is_none(),
+            "spacer after the number pad"
+        );
+        assert_eq!(label(&m, "pad.4.8").as_deref(), Some("Chan"));
+        assert_eq!(label(&m, "pad.4.16").as_deref(), Some("Highlight"));
     }
 
     #[test]

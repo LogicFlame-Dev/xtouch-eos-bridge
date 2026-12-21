@@ -139,6 +139,7 @@ pub fn apply_learned(app: &mut App, target: LearnTarget, ev: ControlEvent) {
                 when: Condition::Always,
                 color: None,
                 color_active: None,
+                shift: false,
             });
             app.selected = Some(m.bindings.len() - 1);
             app.toast(format!("Added {}", ev.control), GREEN);
@@ -160,6 +161,7 @@ pub fn show(app: &mut App, ui: &mut Ui, st: &Status) {
         return;
     };
     let is_launchpad = info.id.starts_with("launchpad");
+    let has_shift = (info.build)().knows("button.shift");
 
     header(app, ui, info.id);
     ui.add_space(10.0);
@@ -190,7 +192,7 @@ pub fn show(app: &mut App, ui: &mut Ui, st: &Status) {
     let avail = ui.available_height();
     ui.columns(2, |cols| {
         list(app, &mut cols[0], st, avail);
-        editor(app, &mut cols[1], is_launchpad);
+        editor(app, &mut cols[1], is_launchpad, has_shift);
     });
 }
 
@@ -402,7 +404,7 @@ fn list(app: &mut App, ui: &mut Ui, st: &Status, avail: f32) {
     });
 }
 
-fn editor(app: &mut App, ui: &mut Ui, is_launchpad: bool) {
+fn editor(app: &mut App, ui: &mut Ui, is_launchpad: bool, has_shift: bool) {
     let idx = app
         .selected
         .filter(|i| app.mapping.as_ref().is_some_and(|m| *i < m.bindings.len()));
@@ -499,6 +501,12 @@ fn editor(app: &mut App, ui: &mut Ui, is_launchpad: bool) {
                         }
                     });
                 ui.end_row();
+
+                if has_shift {
+                    ui.label(RichText::new("Shift").color(DIM));
+                    ui.checkbox(&mut b.shift, "Only while SHIFT is held");
+                    ui.end_row();
+                }
 
                 if matches!(b.action, Action::Fader(_)) && !b.motor {
                     ui.label(RichText::new("Pickup").color(DIM));

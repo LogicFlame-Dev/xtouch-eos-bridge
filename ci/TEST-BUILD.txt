@@ -1,0 +1,24 @@
+EOS BRIDGE - TEST BUILD
+=======================
+
+This is the actual Eos Bridge program, built straight from the code on
+GitHub. It is NOT an installer: there's nothing to install, just run it.
+A proper installer will be made at a later date.
+
+It isn't code-signed yet, so your computer will warn you the first time:
+
+  Windows  Double-click eos-bridge.exe. If "Windows protected your PC"
+           appears, click "More info", then "Run anyway".
+
+  macOS    Unzip, then right-click eos-bridge > Open > Open.
+           (Works on Apple Silicon and Intel Macs.) If macOS still refuses:
+           System Settings > Privacy & Security > "Open Anyway".
+
+  Linux    Run ./eos-bridge. It adds itself to your app menu. The tray icon
+           needs libayatana-appindicator3-1 (already there on most desktops).
+
+Then pick your surface and Eos console in Setup and press START.
+Settings and mappings are kept in your user folder, so a newer test build
+picks them up.
+
+Questions or problems: tell Scott (LogicFlame).
