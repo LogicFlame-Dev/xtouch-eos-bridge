@@ -3,6 +3,15 @@
 All notable changes to Eos Bridge. Versions follow [semantic versioning](https://semver.org).
 1.x was the original Node.js X-Touch bridge (last release 1.0.9, archived on the `Archive---NodeJs` branch).
 
+## 2.35.4 - 2026-12-21
+
+### Changed
+- README: new mapping editor screenshot (X-Touch Compact, current options).
+- Top bar shortens its pills below 1650 px wide (they ran under STOP on
+  1500 px windows now that the user pill is there).
+- Preview mode with one surface no longer adds the programming surface from
+  saved settings.
+
 ## 2.35.3 - 2026-12-21
 
 ### Changed
