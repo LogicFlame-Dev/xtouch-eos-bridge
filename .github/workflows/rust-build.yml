@@ -15,14 +15,14 @@ jobs:
   windows:
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - run: cargo test
       - run: cargo build --release
       - run: copy ci\TEST-BUILD.txt "target\release\READ ME FIRST.txt"
         shell: cmd
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         with:
           name: EosBridge-windows
           path: |
@@ -34,7 +34,7 @@ jobs:
     # One download for both Apple Silicon and Intel Macs (a universal binary).
     runs-on: macos-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-apple-darwin,x86_64-apple-darwin
@@ -51,7 +51,7 @@ jobs:
           cp ci/TEST-BUILD.txt "out/READ ME FIRST.txt"
           # Zipped so the file stays runnable after download.
           cd out && zip eos-bridge-macos.zip eos-bridge "READ ME FIRST.txt"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         with:
           name: EosBridge-macos
           path: out/eos-bridge-macos.zip
@@ -61,7 +61,7 @@ jobs:
     # Built on an older Ubuntu so it runs on more distributions.
     runs-on: ubuntu-22.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
       - run: |
           sudo apt-get update
           sudo apt-get install -y libasound2-dev libgtk-3-dev libayatana-appindicator3-dev libxdo-dev
@@ -75,7 +75,7 @@ jobs:
           chmod +x out/eos-bridge
           cp ci/TEST-BUILD.txt "out/READ ME FIRST.txt"
           tar -czf eos-bridge-linux.tar.gz -C out eos-bridge "READ ME FIRST.txt"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         with:
           name: EosBridge-linux
           path: eos-bridge-linux.tar.gz
@@ -85,7 +85,7 @@ jobs:
   summary:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
       - run: |
           {
             echo "## Eos Bridge test build (${GITHUB_REF_NAME} @ ${GITHUB_SHA::7})"
@@ -97,3 +97,48 @@ jobs:
             cat ci/TEST-BUILD.txt
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
+
+  # Builds from rust-rewrite are also published under Releases as a
+  # pre-release (tag v<version from Cargo.toml>-B, B for beta), downloadable without a
+  # GitHub login. Pushing the same version again replaces its downloads;
+  # bump the version for a new pre-release.
+  prerelease:
+    if: github.ref_name == 'rust-rewrite'
+    needs: [windows, macos, linux]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v6
+      - id: version
+        run: echo "version=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)" >> "$GITHUB_OUTPUT"
+      - uses: actions/download-artifact@v7
+        with:
+          path: dl
+      - run: |
+          mkdir -p release
+          (cd dl/EosBridge-windows && zip -r ../../release/eos-bridge-windows.zip .)
+          cp dl/EosBridge-macos/eos-bridge-macos.zip release/
+          cp dl/EosBridge-linux/eos-bridge-linux.tar.gz release/
+          {
+            echo "**Test build from the rust-rewrite branch.** This is the actual Eos Bridge program, not an installer: a proper installer will be made at a later date."
+            echo
+            echo "Download the file for your computer below. Changes: see CHANGELOG.md."
+            echo
+            echo '```'
+            cat ci/TEST-BUILD.txt
+            echo '```'
+          } > release-notes.md
+      - uses: softprops/action-gh-release@v3
+        with:
+          tag_name: v${{ steps.version.outputs.version }}-B
+          name: Eos Bridge v${{ steps.version.outputs.version }}-B (test build)
+          target_commitish: ${{ github.sha }}
+          prerelease: true
+          make_latest: false
+          body_path: release-notes.md
+          overwrite_files: true
+          files: |
+            release/eos-bridge-windows.zip
+            release/eos-bridge-macos.zip
+            release/eos-bridge-linux.tar.gz

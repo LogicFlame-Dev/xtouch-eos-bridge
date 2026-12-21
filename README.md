@@ -8,7 +8,7 @@
 
 Motor faders that follow the console, virtual faders on a Launchpad, palettes at your fingertips, and a surface lock that's linked to the desk.
 
-![Version](https://img.shields.io/badge/version-2.31.7-f5a623)
+![Version](https://img.shields.io/badge/version-2.31.9-f5a623)
 ![Platforms](https://img.shields.io/badge/platforms-Windows%20%7C%20macOS%20%7C%20Linux-3b82f6)
 ![Rust](https://img.shields.io/badge/built%20with-Rust-b7410e)
 
@@ -260,7 +260,7 @@ Any control the app doesn't name can be used as `cc.N` or `note.N`. See `mapping
 
 ### Test builds
 
-Each push builds Windows, macOS and Linux versions on GitHub: open the latest **Rust build** run under **Actions** and download from **Artifacts** (you need to be signed in to GitHub). They aren't installers or code-signed yet, so the first start needs a nudge:
+Each push to `rust-rewrite` publishes a pre-release under **Releases**, tagged `v<version>-B`, with downloads for Windows, macOS and Linux. Every push (also to `main`) builds them too: open the **Rust build** run under **Actions** and download from **Artifacts** (needs a GitHub login, kept 30 days). They aren't installers or code-signed yet, so the first start needs a nudge:
 
 | OS | Download | First start |
 | --- | --- | --- |
