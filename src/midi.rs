@@ -10,13 +10,23 @@ const CLIENT: &str = "eos-bridge";
 
 pub fn input_names() -> Vec<String> {
     MidiInput::new(CLIENT)
-        .map(|m| m.ports().iter().filter_map(|p| m.port_name(p).ok()).collect())
+        .map(|m| {
+            m.ports()
+                .iter()
+                .filter_map(|p| m.port_name(p).ok())
+                .collect()
+        })
         .unwrap_or_default()
 }
 
 pub fn output_names() -> Vec<String> {
     MidiOutput::new(CLIENT)
-        .map(|m| m.ports().iter().filter_map(|p| m.port_name(p).ok()).collect())
+        .map(|m| {
+            m.ports()
+                .iter()
+                .filter_map(|p| m.port_name(p).ok())
+                .collect()
+        })
         .unwrap_or_default()
 }
 
@@ -39,7 +49,10 @@ pub fn detect(names: &[String], devices: &[DeviceInfo]) -> Option<usize> {
     devices.iter().position(|d| best_port(names, d).is_some())
 }
 
-pub fn open_input(name: &str, tx: mpsc::UnboundedSender<Vec<u8>>) -> Result<MidiInputConnection<()>> {
+pub fn open_input(
+    name: &str,
+    tx: mpsc::UnboundedSender<Vec<u8>>,
+) -> Result<MidiInputConnection<()>> {
     let mut midi = MidiInput::new(CLIENT)?;
     midi.ignore(midir::Ignore::ActiveSense | midir::Ignore::Time);
     let port = midi
@@ -47,9 +60,14 @@ pub fn open_input(name: &str, tx: mpsc::UnboundedSender<Vec<u8>>) -> Result<Midi
         .into_iter()
         .find(|p| midi.port_name(p).ok().as_deref() == Some(name))
         .ok_or_else(|| anyhow!("MIDI input {name:?} not found"))?;
-    midi.connect(&port, "eos-bridge-in", move |_t, msg, _| {
-        let _ = tx.send(msg.to_vec());
-    }, ())
+    midi.connect(
+        &port,
+        "eos-bridge-in",
+        move |_t, msg, _| {
+            let _ = tx.send(msg.to_vec());
+        },
+        (),
+    )
     .map_err(|e| anyhow!("could not open MIDI input {name:?}: {e}"))
 }
 

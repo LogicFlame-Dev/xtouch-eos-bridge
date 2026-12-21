@@ -24,11 +24,23 @@ pub fn apply(ctx: &egui::Context) {
     ctx.set_theme(egui::Theme::Dark);
     ctx.style_mut_of(egui::Theme::Dark, |s| {
         s.text_styles = [
-            (TextStyle::Heading, FontId::new(22.0, FontFamily::Proportional)),
+            (
+                TextStyle::Heading,
+                FontId::new(22.0, FontFamily::Proportional),
+            ),
             (TextStyle::Body, FontId::new(14.5, FontFamily::Proportional)),
-            (TextStyle::Button, FontId::new(14.5, FontFamily::Proportional)),
-            (TextStyle::Small, FontId::new(11.5, FontFamily::Proportional)),
-            (TextStyle::Monospace, FontId::new(13.0, FontFamily::Monospace)),
+            (
+                TextStyle::Button,
+                FontId::new(14.5, FontFamily::Proportional),
+            ),
+            (
+                TextStyle::Small,
+                FontId::new(11.5, FontFamily::Proportional),
+            ),
+            (
+                TextStyle::Monospace,
+                FontId::new(13.0, FontFamily::Monospace),
+            ),
         ]
         .into();
         s.spacing.item_spacing = egui::vec2(10.0, 8.0);
@@ -111,5 +123,9 @@ pub fn palette_color(idx: u8) -> Color32 {
         "amber" => Color32::from_rgb(255, 170, 30),
         _ => FAINT,
     };
-    NAMED.iter().find(|(_, v)| *v == idx).map(|(n, _)| named(n)).unwrap_or(FAINT)
+    NAMED
+        .iter()
+        .find(|(_, v)| *v == idx)
+        .map(|(n, _)| named(n))
+        .unwrap_or(FAINT)
 }

@@ -35,8 +35,9 @@ struct Cli {
     #[arg(long, value_names = ["DEVICE", "FILE"], num_args = 2)]
     export_mapping: Option<Vec<String>>,
     /// Preview the app with animated sample data (no hardware or Eos needed).
-    #[arg(long)]
-    demo: bool,
+    /// Optionally name the surface, e.g. `--demo launchpad-mk2`.
+    #[arg(long, value_name = "DEVICE", num_args = 0..=1, default_missing_value = "xtouch-compact")]
+    demo: Option<String>,
     /// Log detail: error, warn, info, debug or trace.
     #[arg(long, default_value = "info")]
     log: String,
@@ -46,8 +47,9 @@ fn main() -> Result<()> {
     let cli = Cli::parse();
     tracing_subscriber::fmt()
         .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new(format!("eos_bridge={}", cli.log))),
+            tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| {
+                tracing_subscriber::EnvFilter::new(format!("eos_bridge={}", cli.log))
+            }),
         )
         .with_target(false)
         .init();
@@ -69,8 +71,10 @@ fn main() -> Result<()> {
     }
 
     if let Some(args) = cli.export_mapping {
-        let d = devices::find(&args[0]).with_context(|| format!("unknown device {:?} (see --list-ports)", args[0]))?;
-        std::fs::write(&args[1], d.default_mapping).with_context(|| format!("writing {}", args[1]))?;
+        let d = devices::find(&args[0])
+            .with_context(|| format!("unknown device {:?} (see --list-ports)", args[0]))?;
+        std::fs::write(&args[1], d.default_mapping)
+            .with_context(|| format!("writing {}", args[1]))?;
         println!("Wrote {}", args[1]);
         return Ok(());
     }
@@ -91,14 +95,31 @@ fn headless() -> Result<()> {
     };
     let ins = midi::input_names();
     let outs = midi::output_names();
-    let midi_in = s.midi_in.clone().filter(|p| ins.contains(p)).or_else(|| midi::best_port(&ins, &device));
-    let midi_out = s.midi_out.clone().filter(|p| outs.contains(p)).or_else(|| midi::best_port(&outs, &device));
+    let midi_in = s
+        .midi_in
+        .clone()
+        .filter(|p| ins.contains(p))
+        .or_else(|| midi::best_port(&ins, &device));
+    let midi_out = s
+        .midi_out
+        .clone()
+        .filter(|p| outs.contains(p))
+        .or_else(|| midi::best_port(&outs, &device));
     let (Some(midi_in), Some(midi_out)) = (midi_in, midi_out) else {
-        bail!("{} not found. Is it plugged in? (see --list-ports)", device.name);
+        bail!(
+            "{} not found. Is it plugged in? (see --list-ports)",
+            device.name
+        );
     };
     let mapping = settings::load_mapping(&settings::resolve_source(&s, &device), &device)?;
     let status = Arc::new(Mutex::new(engine::Status::default()));
-    let cfg = engine::BridgeConfig { device: device.id, midi_in, midi_out, eos: s.eos.clone(), mapping };
+    let cfg = engine::BridgeConfig {
+        device: device.id,
+        midi_in,
+        midi_out,
+        eos: s.eos.clone(),
+        mapping,
+    };
     let handle = engine::start(cfg, status.clone(), Arc::new(|| {}));
     loop {
         if handle.is_finished() {

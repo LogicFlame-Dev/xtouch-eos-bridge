@@ -1,0 +1,246 @@
+//! Surface lock.
+//!
+//! Pressing the mapping's `[lock] sequence` in order locks the surface: every
+//! fader, pad, button and encoder is ignored until the sequence is pressed
+//! again. Motor faders keep following Eos, and one pushed by hand goes back.
+//! Pad surfaces show an animated gradient padlock; the X-Touch blinks its
+//! fader buttons.
+
+use std::time::{Duration, Instant};
+
+use super::{lock, Core, LogKind, LOCK_SNAP_AFTER};
+use crate::devices::{ControlEvent, EventKind};
+use crate::eos::cmd;
+
+/// Padlock on the 8x8 grid, top row first. `#` lit, `.` dark.
+const ICON: [&str; 8] = [
+    "..####..", //
+    ".#....#.", //
+    ".#....#.", //
+    "########", //
+    "###..###", //
+    "###..###", //
+    "########", //
+    ".######.", //
+];
+
+const PAD_FRAME: Duration = Duration::from_millis(80);
+const BLINK_FRAME: Duration = Duration::from_millis(500);
+
+/// The colour at `u` (0..1, wrapping) along a looping gradient.
+pub fn gradient(stops: &[[u8; 3]], u: f32) -> [u8; 3] {
+    match stops.len() {
+        0 => [255, 255, 255],
+        1 => stops[0],
+        n => {
+            let x = u.rem_euclid(1.0) * n as f32;
+            let i = (x.floor() as usize).min(n - 1);
+            let f = x - i as f32;
+            let (a, b) = (stops[i], stops[(i + 1) % n]);
+            let mix = |k: usize| (a[k] as f32 + (b[k] as f32 - a[k] as f32) * f).round() as u8;
+            [mix(0), mix(1), mix(2)]
+        }
+    }
+}
+
+/// The lock icon's colours at time `t` seconds: (control, RGB), black for dark pads.
+pub fn icon_frame(stops: &[[u8; 3]], speed: f32, t: f32) -> Vec<(String, [u8; 3])> {
+    let mut out = Vec::with_capacity(64);
+    for (i, line) in ICON.iter().enumerate() {
+        for (j, ch) in line.chars().enumerate() {
+            let control = format!("pad.{}.{}", 8 - i, j + 1);
+            let c = if ch == '#' {
+                // Diagonal sweep, moving with time.
+                gradient(stops, (i + j) as f32 / 14.0 * 0.5 - t * speed)
+            } else {
+                [0, 0, 0]
+            };
+            out.push((control, c));
+        }
+    }
+    out
+}
+
+impl Core {
+    fn has_pads(&self) -> bool {
+        self.device.knows("pad.8.8")
+    }
+
+    /// Returns true if the event was used by the lock (sequence or locked).
+    pub(super) fn lock_input(&mut self, ev: &ControlEvent, now: Instant) -> bool {
+        let cfg = &self.mapping.file.lock;
+        if ev.kind == EventKind::Press && !cfg.sequence.is_empty() {
+            let window = Duration::from_millis(cfg.window_ms.max(200));
+            let (pos, last) = self.lock_seq;
+            let pos = if last.is_some_and(|t| now.saturating_duration_since(t) <= window) {
+                pos
+            } else {
+                0
+            };
+            let pos = if cfg.sequence.get(pos) == Some(&ev.control) {
+                pos + 1
+            } else if cfg.sequence[0] == ev.control {
+                1
+            } else {
+                0
+            };
+            if pos == cfg.sequence.len() {
+                self.lock_seq = (0, None);
+                let on = self.locked.is_none();
+                self.set_locked(on, now);
+                return true;
+            }
+            self.lock_seq = (pos, Some(now));
+        }
+        if self.locked.is_none() {
+            return false;
+        }
+        // A motor fader pushed by hand goes back once it's let go.
+        if let EventKind::Absolute(v) = ev.kind {
+            if self.device.is_motor(&ev.control) {
+                let phys = self.mapping.file.from_surface(&ev.control, v);
+                if !self.is_motor_echo(&ev.control, phys, now) {
+                    self.lock_snap_due = Some(now + LOCK_SNAP_AFTER);
+                }
+            }
+        }
+        true
+    }
+
+    /// Lock or unlock from the surface or the app; also the console if set to.
+    pub fn set_locked(&mut self, on: bool, now: Instant) {
+        if self.mapping.file.lock.lock_eos && self.eos_locked != Some(on) {
+            // console_lockout toggles, so only send it when the console differs.
+            self.osc(cmd::key("console_lockout"));
+            self.eos_locked = Some(on);
+        }
+        self.apply_lock(on, now);
+    }
+
+    /// The console locked or unlocked itself (Shift+Escape, a macro...).
+    pub(super) fn eos_lock_event(&mut self, on: bool, now: Instant) {
+        self.eos_locked = Some(on);
+        let word = if on { "locked" } else { "unlocked" };
+        self.log(LogKind::Info, format!("Console {word}"));
+        if self.mapping.file.lock.follow_eos {
+            self.apply_lock(on, now);
+        }
+    }
+
+    fn apply_lock(&mut self, on: bool, now: Instant) {
+        if on == self.locked.is_some() {
+            return;
+        }
+        if on {
+            // Let go of anything held, so nothing is left stuck on.
+            let held: Vec<u32> = self.bumps.keys().copied().collect();
+            for n in held {
+                self.bump_off(n, now);
+            }
+            self.pad_mode.clear();
+            self.locked = Some(now);
+            {
+                let mut st = lock(&self.status);
+                st.locked = true;
+                st.pad_mode.clear();
+            }
+            self.log(LogKind::Event, "Surface locked");
+            if self.has_pads() {
+                // Everything dark except the padlock.
+                let buttons: Vec<String> = self
+                    .mapping
+                    .bindings
+                    .iter()
+                    .map(|b| b.control.clone())
+                    .filter(|c| !c.starts_with("pad."))
+                    .collect();
+                for c in buttons {
+                    self.feedback_raw(&c, 0);
+                }
+            }
+            self.lock_frame_due = Some(now);
+            self.lock_tick(now);
+        } else {
+            self.locked = None;
+            self.lock_frame_due = None;
+            self.lock_snap_due = None;
+            {
+                let mut st = lock(&self.status);
+                st.locked = false;
+                st.surface_rgb.clear();
+            }
+            self.log(LogKind::Event, "Surface unlocked");
+            self.static_colours();
+            self.page_ring();
+            self.refresh_rings();
+            self.resync_motors(now);
+        }
+    }
+
+    pub(super) fn lock_tick(&mut self, now: Instant) {
+        if self.lock_snap_due.is_some_and(|t| now >= t) {
+            self.lock_snap_due = None;
+            // Put hand-moved motors back where Eos has them.
+            self.last_hand.clear();
+            self.resync_motors(now);
+        }
+        let (Some(since), Some(due)) = (self.locked, self.lock_frame_due) else {
+            return;
+        };
+        if now < due {
+            return;
+        }
+        let t = now.saturating_duration_since(since).as_secs_f32();
+        if self.has_pads() {
+            let cfg = &self.mapping.file.lock;
+            let frame = icon_frame(&cfg.rgb_stops(), cfg.speed, t);
+            let msgs = self.device.encode_rgb(&frame);
+            if msgs.is_empty() {
+                // No RGB on this surface: a plain white padlock.
+                for (c, rgb) in &frame {
+                    let v = if *rgb == [0, 0, 0] { 0 } else { 3 };
+                    self.feedback_raw(c, v);
+                }
+            } else {
+                self.midi_out.extend(msgs);
+            }
+            lock(&self.status).surface_rgb = frame.into_iter().collect();
+            self.lock_frame_due = Some(now + PAD_FRAME);
+        } else {
+            // Fader buttons blink.
+            let on = ((t / BLINK_FRAME.as_secs_f32()) as u64) & 1 == 0;
+            for n in 1..=9 {
+                let c = format!("button.fader.{n}");
+                if self.device.knows(&c) {
+                    self.feedback_raw(&c, if on { 127 } else { 0 });
+                }
+            }
+            self.lock_frame_due = Some(now + BLINK_FRAME);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn gradient_loops_through_stops() {
+        let s = [[255, 0, 0], [0, 0, 255]];
+        assert_eq!(gradient(&s, 0.0), [255, 0, 0]);
+        assert_eq!(gradient(&s, 0.5), [0, 0, 255]);
+        assert_eq!(gradient(&s, 0.25), [128, 0, 128]);
+        assert_eq!(gradient(&s, 1.0), [255, 0, 0]);
+        assert_eq!(gradient(&[[1, 2, 3]], 0.7), [1, 2, 3]);
+    }
+
+    #[test]
+    fn icon_has_a_keyhole() {
+        let f = icon_frame(&[[255, 255, 255]], 0.0, 0.0);
+        let get = |c: &str| f.iter().find(|(n, _)| n == c).unwrap().1;
+        assert_eq!(get("pad.4.4"), [0, 0, 0]);
+        assert_eq!(get("pad.4.1"), [255, 255, 255]);
+        assert_eq!(get("pad.8.1"), [0, 0, 0]);
+        assert_eq!(f.len(), 64);
+    }
+}

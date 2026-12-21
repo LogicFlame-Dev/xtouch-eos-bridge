@@ -15,8 +15,12 @@ const ICON_512: &[u8] = include_bytes!("../assets/icon-512.png");
 
 /// Install or refresh the user's menu entry and icons. Errors are logged, not fatal.
 pub fn ensure_installed() {
-    let Some(base) = directories::BaseDirs::new() else { return };
-    let Ok(exe) = std::env::current_exe() else { return };
+    let Some(base) = directories::BaseDirs::new() else {
+        return;
+    };
+    let Ok(exe) = std::env::current_exe() else {
+        return;
+    };
     if let Err(e) = install(base.data_dir(), &exe) {
         tracing::warn!("could not install the desktop icon: {e}");
     }
@@ -25,20 +29,34 @@ pub fn ensure_installed() {
 fn install(data_dir: &Path, exe: &Path) -> std::io::Result<()> {
     let icons = data_dir.join("icons/hicolor");
     let mut changed = false;
-    changed |= write_if_changed(&icons.join("256x256/apps").join(format!("{APP_ID}.png")), ICON_256)?;
-    changed |= write_if_changed(&icons.join("512x512/apps").join(format!("{APP_ID}.png")), ICON_512)?;
+    changed |= write_if_changed(
+        &icons.join("256x256/apps").join(format!("{APP_ID}.png")),
+        ICON_256,
+    )?;
+    changed |= write_if_changed(
+        &icons.join("512x512/apps").join(format!("{APP_ID}.png")),
+        ICON_512,
+    )?;
     let entry = desktop_file(exe);
     changed |= write_if_changed(&desktop_path(data_dir), entry.as_bytes())?;
     if changed {
         // Some desktops cache icons; refresh them if the tools exist. Failure is harmless.
-        let _ = std::process::Command::new("gtk-update-icon-cache").arg("-q").arg("-t").arg(&icons).status();
-        let _ = std::process::Command::new("update-desktop-database").arg(data_dir.join("applications")).status();
+        let _ = std::process::Command::new("gtk-update-icon-cache")
+            .arg("-q")
+            .arg("-t")
+            .arg(&icons)
+            .status();
+        let _ = std::process::Command::new("update-desktop-database")
+            .arg(data_dir.join("applications"))
+            .status();
     }
     Ok(())
 }
 
 fn desktop_path(data_dir: &Path) -> PathBuf {
-    data_dir.join("applications").join(format!("{APP_ID}.desktop"))
+    data_dir
+        .join("applications")
+        .join(format!("{APP_ID}.desktop"))
 }
 
 fn desktop_file(exe: &Path) -> String {
@@ -89,11 +107,22 @@ mod tests {
         let entry = std::fs::read_to_string(desktop_path(&dir)).unwrap();
         assert!(entry.contains("Exec=\"/opt/my apps/eos-bridge\""));
         assert!(entry.contains("StartupWMClass=eos-bridge"));
-        assert!(dir.join("icons/hicolor/256x256/apps/eos-bridge.png").exists());
+        assert!(dir
+            .join("icons/hicolor/256x256/apps/eos-bridge.png")
+            .exists());
         // Second run changes nothing.
-        let before = std::fs::metadata(desktop_path(&dir)).unwrap().modified().unwrap();
+        let before = std::fs::metadata(desktop_path(&dir))
+            .unwrap()
+            .modified()
+            .unwrap();
         install(&dir, exe).unwrap();
-        assert_eq!(before, std::fs::metadata(desktop_path(&dir)).unwrap().modified().unwrap());
+        assert_eq!(
+            before,
+            std::fs::metadata(desktop_path(&dir))
+                .unwrap()
+                .modified()
+                .unwrap()
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -51,6 +51,19 @@ pub trait Device: Send {
     fn knows(&self, control: &str) -> bool;
     /// True if the control is a motorised fader that should follow Eos.
     fn is_motor(&self, control: &str) -> bool;
+    /// Set full RGB colours (0-255 each). Empty if the surface can't.
+    fn encode_rgb(&self, _leds: &[(String, [u8; 3])]) -> Vec<Vec<u8>> {
+        vec![]
+    }
+}
+
+/// How a surface takes RGB colours over SysEx.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum RgbSysex {
+    /// Launchpad MK2: `F0 00 20 29 02 18 0B (<led> <r> <g> <b>)... F7`, 0-63.
+    Mk2,
+    /// Launchpad X / Mini MK3 / Pro MK3: `F0 00 20 29 02 <id> 03 (03 <led> <r> <g> <b>)... F7`, 0-127.
+    Mk3(u8),
 }
 
 /// Static description of a supported surface, shown in the startup menu.
@@ -79,7 +92,9 @@ pub fn registry() -> Vec<DeviceInfo> {
 pub const COMING_SOON: &[&str] = &["Akai Fire"];
 
 pub fn find(id: &str) -> Option<DeviceInfo> {
-    registry().into_iter().find(|d| d.id.eq_ignore_ascii_case(id))
+    registry()
+        .into_iter()
+        .find(|d| d.id.eq_ignore_ascii_case(id))
 }
 
 // ---------------------------------------------------------------------------
@@ -95,7 +110,9 @@ pub enum MidiAddr {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CtlKind {
     /// Absolute control. `motor` = it moves when we send it a value.
-    Fader { motor: bool },
+    Fader {
+        motor: bool,
+    },
     /// Endless encoder. It may have an LED ring that accepts a value.
     Encoder,
     Button,
@@ -117,6 +134,7 @@ pub struct TableDevice {
     out_channel: u8,
     init: Vec<Vec<u8>>,
     shutdown: Vec<Vec<u8>>,
+    pub rgb: Option<RgbSysex>,
 }
 
 impl TableDevice {
@@ -127,20 +145,35 @@ impl TableDevice {
             out_channel,
             init: vec![],
             shutdown: vec![],
+            rgb: None,
         }
     }
 
     pub fn add(&mut self, name: impl Into<String>, addr: MidiAddr, kind: CtlKind) {
         let name = name.into();
         self.by_addr.insert(addr, name.clone());
-        self.by_name.insert(name, Ctl { addr, kind, feedback: true });
+        self.by_name.insert(
+            name,
+            Ctl {
+                addr,
+                kind,
+                feedback: true,
+            },
+        );
     }
 
     /// A control that only sends: feedback for it is dropped.
     pub fn add_input_only(&mut self, name: impl Into<String>, addr: MidiAddr, kind: CtlKind) {
         let name = name.into();
         self.by_addr.insert(addr, name.clone());
-        self.by_name.insert(name, Ctl { addr, kind, feedback: false });
+        self.by_name.insert(
+            name,
+            Ctl {
+                addr,
+                kind,
+                feedback: false,
+            },
+        );
     }
 
     pub fn on_init(&mut self, msg: Vec<u8>) {
@@ -170,7 +203,11 @@ pub fn parse_generic(name: &str) -> Option<MidiAddr> {
         return n.parse::<u8>().ok().filter(|n| *n < 128).map(MidiAddr::Cc);
     }
     if let Some(n) = name.strip_prefix("note.") {
-        return n.parse::<u8>().ok().filter(|n| *n < 128).map(MidiAddr::Note);
+        return n
+            .parse::<u8>()
+            .ok()
+            .filter(|n| *n < 128)
+            .map(MidiAddr::Note);
     }
     None
 }
@@ -185,7 +222,12 @@ impl Device for TableDevice {
             0x90 => (MidiAddr::Note(d1), d2 > 0),
             0x80 => (MidiAddr::Note(d1), false),
             // Program change: some surfaces send one when you switch layer/preset.
-            0xC0 => return Some(ControlEvent { control: format!("program.{d1}"), kind: EventKind::Press }),
+            0xC0 => {
+                return Some(ControlEvent {
+                    control: format!("program.{d1}"),
+                    kind: EventKind::Press,
+                })
+            }
             _ => return None,
         };
         let (name, kind) = match self.by_addr.get(&addr) {
@@ -207,7 +249,10 @@ impl Device for TableDevice {
                 }
             }
         };
-        Some(ControlEvent { control: name, kind })
+        Some(ControlEvent {
+            control: name,
+            kind,
+        })
     }
 
     fn encode(&self, fb: &Feedback) -> Vec<Vec<u8>> {
@@ -236,7 +281,42 @@ impl Device for TableDevice {
         self.by_name.contains_key(control) || parse_generic(control).is_some()
     }
 
+    fn encode_rgb(&self, leds: &[(String, [u8; 3])]) -> Vec<Vec<u8>> {
+        let Some(fmt) = self.rgb else {
+            return vec![];
+        };
+        let addrs: Vec<(u8, [u8; 3])> = leds
+            .iter()
+            .filter_map(|(name, c)| match self.resolve(name)? {
+                MidiAddr::Note(n) | MidiAddr::Cc(n) => Some((n, *c)),
+            })
+            .collect();
+        addrs
+            .chunks(40)
+            .map(|chunk| {
+                let mut m = match fmt {
+                    RgbSysex::Mk2 => vec![0xF0, 0x00, 0x20, 0x29, 0x02, 0x18, 0x0B],
+                    RgbSysex::Mk3(id) => vec![0xF0, 0x00, 0x20, 0x29, 0x02, id, 0x03],
+                };
+                for (led, c) in chunk {
+                    match fmt {
+                        RgbSysex::Mk2 => m.extend([*led, c[0] >> 2, c[1] >> 2, c[2] >> 2]),
+                        RgbSysex::Mk3(_) => m.extend([0x03, *led, c[0] >> 1, c[1] >> 1, c[2] >> 1]),
+                    }
+                }
+                m.push(0xF7);
+                m
+            })
+            .collect()
+    }
+
     fn is_motor(&self, control: &str) -> bool {
-        matches!(self.by_name.get(control), Some(Ctl { kind: CtlKind::Fader { motor: true }, .. }))
+        matches!(
+            self.by_name.get(control),
+            Some(Ctl {
+                kind: CtlKind::Fader { motor: true },
+                ..
+            })
+        )
     }
 }

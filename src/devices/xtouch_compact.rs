@@ -29,28 +29,68 @@ pub fn info() -> DeviceInfo {
 pub fn build() -> TableDevice {
     let mut d = TableDevice::new(0);
     for n in 1..=9u8 {
-        d.add(format!("fader.{n}"), MidiAddr::Cc(n), CtlKind::Fader { motor: true });
-        d.add(format!("button.fader.{n}"), MidiAddr::Note(39 + n), CtlKind::Button);
+        d.add(
+            format!("fader.{n}"),
+            MidiAddr::Cc(n),
+            CtlKind::Fader { motor: true },
+        );
+        d.add(
+            format!("button.fader.{n}"),
+            MidiAddr::Note(39 + n),
+            CtlKind::Button,
+        );
     }
     for n in 1..=9u8 {
-        d.add(format!("fader.{n}.touch"), MidiAddr::Cc(100 + n), CtlKind::Button);
+        d.add(
+            format!("fader.{n}.touch"),
+            MidiAddr::Cc(100 + n),
+            CtlKind::Button,
+        );
         // Layer B faders are motorised too and take their own CC back.
-        d.add(format!("fader.b.{n}"), MidiAddr::Cc(27 + n), CtlKind::Fader { motor: true });
-        d.add_input_only(format!("fader.b.{n}.touch"), MidiAddr::Cc(110 + n), CtlKind::Button);
-        d.add_input_only(format!("button.b.fader.{n}"), MidiAddr::Note(94 + n), CtlKind::Button);
+        d.add(
+            format!("fader.b.{n}"),
+            MidiAddr::Cc(27 + n),
+            CtlKind::Fader { motor: true },
+        );
+        d.add_input_only(
+            format!("fader.b.{n}.touch"),
+            MidiAddr::Cc(110 + n),
+            CtlKind::Button,
+        );
+        d.add_input_only(
+            format!("button.b.fader.{n}"),
+            MidiAddr::Note(94 + n),
+            CtlKind::Button,
+        );
     }
     for n in 1..=8u8 {
-        d.add(format!("encoder.b.top.{n}"), MidiAddr::Cc(36 + n), CtlKind::Encoder);
+        d.add(
+            format!("encoder.b.top.{n}"),
+            MidiAddr::Cc(36 + n),
+            CtlKind::Encoder,
+        );
     }
     for n in 1..=4u8 {
-        d.add(format!("encoder.b.right.{n}"), MidiAddr::Cc(44 + n), CtlKind::Encoder);
+        d.add(
+            format!("encoder.b.right.{n}"),
+            MidiAddr::Cc(44 + n),
+            CtlKind::Encoder,
+        );
     }
     d.add("fader.10", MidiAddr::Cc(23), CtlKind::Fader { motor: true });
     for n in 1..=8u8 {
-        d.add(format!("encoder.top.{n}"), MidiAddr::Cc(9 + n), CtlKind::Encoder);
+        d.add(
+            format!("encoder.top.{n}"),
+            MidiAddr::Cc(9 + n),
+            CtlKind::Encoder,
+        );
     }
     for n in 1..=4u8 {
-        d.add(format!("encoder.right.{n}"), MidiAddr::Cc(17 + n), CtlKind::Encoder);
+        d.add(
+            format!("encoder.right.{n}"),
+            MidiAddr::Cc(17 + n),
+            CtlKind::Encoder,
+        );
     }
     d.add("encoder.page", MidiAddr::Cc(22), CtlKind::Encoder);
 
@@ -71,19 +111,46 @@ mod tests {
         let e = d.decode(&[0xB0, 23, 127]).unwrap();
         assert_eq!(e.control, "fader.10");
         assert_eq!(e.kind, EventKind::Absolute(1.0));
-        assert_eq!(d.decode(&[0x90, 40, 127]).unwrap().control, "button.fader.1");
+        assert_eq!(
+            d.decode(&[0x90, 40, 127]).unwrap().control,
+            "button.fader.1"
+        );
         assert_eq!(d.decode(&[0x80, 48, 0]).unwrap().kind, EventKind::Release);
         assert_eq!(d.decode(&[0x90, 54, 127]).unwrap().control, "note.54");
-        assert_eq!(d.decode(&[0xB0, 18, 65]).unwrap().kind, EventKind::Encoder(65));
-        assert!(d.is_motor("fader.3"));
-        assert_eq!(d.decode(&[0xB0, 109, 127]).unwrap().control, "fader.9.touch");
-        assert_eq!(d.decode(&[0xB0, 28, 64]).unwrap().control, "fader.b.1");
-        assert_eq!(d.decode(&[0xB0, 37, 65]).unwrap().kind, EventKind::Encoder(65));
-        assert!(d.is_motor("fader.b.1"));
-        assert_eq!(d.encode(&Feedback { control: "fader.b.1".into(), value: 64 }), vec![vec![0xB0, 28, 64]]);
-        assert_eq!(d.encode(&Feedback { control: "encoder.b.top.1".into(), value: 64 }), vec![vec![0xB0, 37, 64]]);
         assert_eq!(
-            d.encode(&Feedback { control: "fader.10".into(), value: 64 }),
+            d.decode(&[0xB0, 18, 65]).unwrap().kind,
+            EventKind::Encoder(65)
+        );
+        assert!(d.is_motor("fader.3"));
+        assert_eq!(
+            d.decode(&[0xB0, 109, 127]).unwrap().control,
+            "fader.9.touch"
+        );
+        assert_eq!(d.decode(&[0xB0, 28, 64]).unwrap().control, "fader.b.1");
+        assert_eq!(
+            d.decode(&[0xB0, 37, 65]).unwrap().kind,
+            EventKind::Encoder(65)
+        );
+        assert!(d.is_motor("fader.b.1"));
+        assert_eq!(
+            d.encode(&Feedback {
+                control: "fader.b.1".into(),
+                value: 64
+            }),
+            vec![vec![0xB0, 28, 64]]
+        );
+        assert_eq!(
+            d.encode(&Feedback {
+                control: "encoder.b.top.1".into(),
+                value: 64
+            }),
+            vec![vec![0xB0, 37, 64]]
+        );
+        assert_eq!(
+            d.encode(&Feedback {
+                control: "fader.10".into(),
+                value: 64
+            }),
             vec![vec![0xB0, 23, 64]]
         );
     }

@@ -76,8 +76,20 @@ pub fn info(model: Model) -> DeviceInfo {
 fn mode_sysex(model: Model, programmer: bool) -> Option<Vec<u8>> {
     match model {
         // MK2: select Session layout on start; nothing to undo on exit.
-        Model::Mk2 => programmer.then(|| vec![0xF0, 0x00, 0x20, 0x29, 0x02, 0x18, 0x22, 0x00, 0xF7]),
-        _ => Some(vec![0xF0, 0x00, 0x20, 0x29, 0x02, model.sysex_id(), 0x0E, programmer as u8, 0xF7]),
+        Model::Mk2 => {
+            programmer.then(|| vec![0xF0, 0x00, 0x20, 0x29, 0x02, 0x18, 0x22, 0x00, 0xF7])
+        }
+        _ => Some(vec![
+            0xF0,
+            0x00,
+            0x20,
+            0x29,
+            0x02,
+            model.sysex_id(),
+            0x0E,
+            programmer as u8,
+            0xF7,
+        ]),
     }
 }
 
@@ -85,22 +97,46 @@ pub fn build(model: Model) -> TableDevice {
     let mut d = TableDevice::new(0);
     for row in 1..=8u8 {
         for col in 1..=8u8 {
-            d.add(format!("pad.{row}.{col}"), MidiAddr::Note(row * 10 + col), CtlKind::Button);
+            d.add(
+                format!("pad.{row}.{col}"),
+                MidiAddr::Note(row * 10 + col),
+                CtlKind::Button,
+            );
         }
     }
     for n in 1..=8u8 {
         let side = 99 - n * 10;
         match model {
             Model::Mk2 => {
-                d.add(format!("button.top.{n}"), MidiAddr::Cc(103 + n), CtlKind::Button);
-                d.add(format!("button.side.{n}"), MidiAddr::Note(side), CtlKind::Button);
+                d.add(
+                    format!("button.top.{n}"),
+                    MidiAddr::Cc(103 + n),
+                    CtlKind::Button,
+                );
+                d.add(
+                    format!("button.side.{n}"),
+                    MidiAddr::Note(side),
+                    CtlKind::Button,
+                );
             }
             _ => {
-                d.add(format!("button.top.{n}"), MidiAddr::Cc(90 + n), CtlKind::Button);
-                d.add(format!("button.side.{n}"), MidiAddr::Cc(side), CtlKind::Button);
+                d.add(
+                    format!("button.top.{n}"),
+                    MidiAddr::Cc(90 + n),
+                    CtlKind::Button,
+                );
+                d.add(
+                    format!("button.side.{n}"),
+                    MidiAddr::Cc(side),
+                    CtlKind::Button,
+                );
             }
         }
     }
+    d.rgb = Some(match model {
+        Model::Mk2 => super::RgbSysex::Mk2,
+        other => super::RgbSysex::Mk3(other.sysex_id()),
+    });
     if let Some(m) = mode_sysex(model, true) {
         d.on_init(m);
     }
@@ -132,7 +168,30 @@ mod tests {
         assert_eq!(d.decode(&[0xB0, 89, 127]).unwrap().control, "button.side.1");
         assert_eq!(d.decode(&[0xB0, 19, 127]).unwrap().control, "button.side.8");
         assert_eq!(d.decode(&[0xB0, 91, 127]).unwrap().control, "button.top.1");
-        assert_eq!(d.init_messages()[0], vec![0xF0, 0, 0x20, 0x29, 2, 0x0C, 0x0E, 1, 0xF7]);
+        assert_eq!(
+            d.init_messages()[0],
+            vec![0xF0, 0, 0x20, 0x29, 2, 0x0C, 0x0E, 1, 0xF7]
+        );
+    }
+
+    #[test]
+    fn rgb_sysex() {
+        let d = build(Model::Mk2);
+        let m = d.encode_rgb(&[("pad.1.1".into(), [255, 128, 0])]);
+        assert_eq!(
+            m,
+            vec![vec![
+                0xF0, 0, 0x20, 0x29, 2, 0x18, 0x0B, 11, 63, 32, 0, 0xF7
+            ]]
+        );
+        let d = build(Model::MiniMk3);
+        let m = d.encode_rgb(&[("pad.8.8".into(), [255, 0, 2])]);
+        assert_eq!(
+            m,
+            vec![vec![
+                0xF0, 0, 0x20, 0x29, 2, 0x0D, 3, 3, 88, 127, 0, 1, 0xF7
+            ]]
+        );
     }
 
     #[test]

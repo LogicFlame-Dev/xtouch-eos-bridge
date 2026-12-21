@@ -33,6 +33,9 @@ pub struct MappingFile {
     /// never driven past these, so they don't strain against the end stops.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub travel: BTreeMap<String, [u8; 2]>,
+    /// Surface lock: a button sequence that locks out every control.
+    #[serde(default, skip_serializing_if = "LockCfg::is_default")]
+    pub lock: LockCfg,
     #[serde(default, rename = "bind")]
     pub binds: Vec<BindSpec>,
 }
@@ -44,12 +47,16 @@ impl MappingFile {
     /// Calibration for a control. Layer B faders on the X-Touch are the same
     /// physical faders as layer A, so `fader.b.9` uses `fader.9`'s calibration.
     fn travel_of(&self, control: &str) -> Option<&[u8; 2]> {
-        self.travel.get(control).or_else(|| self.travel.get(&control.replace(".b.", ".")))
+        self.travel
+            .get(control)
+            .or_else(|| self.travel.get(&control.replace(".b.", ".")))
     }
 
     fn range(&self, control: &str) -> (f32, f32) {
         match self.travel_of(control) {
-            Some([lo, hi]) if hi.min(&127) > lo && hi.min(&127) - lo >= 10 => (*lo as f32, (*hi).min(127) as f32),
+            Some([lo, hi]) if hi.min(&127) > lo && hi.min(&127) - lo >= 10 => {
+                (*lo as f32, (*hi).min(127) as f32)
+            }
             _ => (0.0, 127.0),
         }
     }
@@ -70,7 +77,9 @@ impl MappingFile {
             lo += MOTOR_END_MARGIN;
             hi -= MOTOR_END_MARGIN;
         }
-        (lo + level.clamp(0.0, 1.0) * (hi - lo)).round().clamp(0.0, 127.0) as u8
+        (lo + level.clamp(0.0, 1.0) * (hi - lo))
+            .round()
+            .clamp(0.0, 127.0) as u8
     }
 }
 
@@ -134,7 +143,10 @@ pub struct FaderBank {
 
 impl Default for FaderBank {
     fn default() -> Self {
-        Self { index: 1, count: 10 }
+        Self {
+            index: 1,
+            count: 10,
+        }
     }
 }
 
@@ -173,6 +185,67 @@ pub struct FeedbackCfg {
     pub page_ring: Option<String>,
 }
 
+/// Surface lock. Pressing `sequence` in order (each press within `window_ms`
+/// of the last) locks or unlocks the surface. While locked, faders, pads,
+/// buttons and encoders do nothing; motor faders go back to the Eos level.
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct LockCfg {
+    pub sequence: Vec<String>,
+    pub window_ms: u64,
+    /// Gradient for the lock icon on pad surfaces, as "#rrggbb" colours.
+    pub colors: Vec<String>,
+    /// Gradient cycles per second (0 = still).
+    pub speed: f32,
+    /// Lock and unlock with the console (Shift+Escape on Eos).
+    pub follow_eos: bool,
+    /// Locking the surface also locks the console (`/eos/key/console_lockout`).
+    pub lock_eos: bool,
+}
+
+impl Default for LockCfg {
+    fn default() -> Self {
+        Self {
+            sequence: vec![],
+            window_ms: 3000,
+            colors: vec!["#ff2a6d".into(), "#7b2cff".into(), "#05d9e8".into()],
+            speed: 0.4,
+            follow_eos: true,
+            lock_eos: false,
+        }
+    }
+}
+
+impl LockCfg {
+    fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+
+    /// The gradient stops as RGB. Bad entries are skipped; never empty.
+    pub fn rgb_stops(&self) -> Vec<[u8; 3]> {
+        let stops: Vec<[u8; 3]> = self.colors.iter().filter_map(|c| parse_hex(c)).collect();
+        if stops.is_empty() {
+            vec![[255, 42, 109]]
+        } else {
+            stops
+        }
+    }
+}
+
+/// "#rrggbb" (or "rrggbb") -> RGB.
+pub fn parse_hex(s: &str) -> Option<[u8; 3]> {
+    let h = s.trim().trim_start_matches('#');
+    if h.len() != 6 || !h.is_ascii() {
+        return None;
+    }
+    let byte = |i: usize| u8::from_str_radix(&h[i..i + 2], 16).ok();
+    Some([byte(0)?, byte(2)?, byte(4)?])
+}
+
+pub fn to_hex(c: [u8; 3]) -> String {
+    format!("#{:02x}{:02x}{:02x}", c[0], c[1], c[2])
+}
+
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct BindSpec {
@@ -199,14 +272,35 @@ pub struct BindSpec {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Action {
     Fader(u32),
+    /// One pad of a virtual fader made of pads (Launchpad): pressing it sets
+    /// `fader` to `step / steps` (the bottom pad, step 1, sets 0), and it lights
+    /// while the fader is at or above that level.
+    FaderStep {
+        fader: u32,
+        step: u8,
+        steps: u8,
+    },
+    /// Switch the pad grid to another view: `cp`/`fp`/`bp`/`ip`/`preset`
+    /// (palettes and presets to fire) or `pages` (fader page overview).
+    /// `hold`: only while the button is held; otherwise press toggles.
+    Mode {
+        mode: String,
+        hold: bool,
+    },
     Bump(u32),
     Key(String),
-    Param { path: String, step: f32 },
+    Param {
+        path: String,
+        step: f32,
+    },
     BankUp,
     BankDown,
     Sub(u32),
     Macro(u32),
-    Osc { addr: String, args: Vec<OscType> },
+    Osc {
+        addr: String,
+        args: Vec<OscType>,
+    },
     Cmd(String),
 }
 
@@ -214,7 +308,25 @@ impl Action {
     pub fn describe(&self) -> String {
         match self {
             Action::Fader(n) => format!("Fader {n}"),
+            Action::FaderStep { fader, step, steps } => {
+                if *step <= 1 {
+                    format!("Fader {fader} · 0%")
+                } else {
+                    format!(
+                        "Fader {fader} · {:.0}%",
+                        *step as f32 / *steps as f32 * 100.0
+                    )
+                }
+            }
             Action::Bump(n) => format!("Bump {n}"),
+            Action::Mode { mode, hold } => {
+                let name = mode_name(mode);
+                if *hold {
+                    format!("Hold: {name}")
+                } else {
+                    format!("Show {name}")
+                }
+            }
             Action::Key(k) if k == "go_0" => "GO".into(),
             Action::Key(k) if k == "stop" => "Stop / Back".into(),
             Action::Key(k) => format!("Key {k}"),
@@ -242,14 +354,34 @@ impl Action {
 }
 
 impl Action {
+    /// Level a fader-step pad sets, and the level at which it lights.
+    pub fn step_levels(step: u8, steps: u8) -> (f32, f32) {
+        let at = step as f32 / steps.max(1) as f32;
+        (if step <= 1 { 0.0 } else { at }, at)
+    }
+
     /// The `action = ...` value as written in a mapping file.
     pub fn to_toml(&self) -> toml::Value {
         use toml::Value as V;
-        let table = |pairs: Vec<(&str, V)>| V::Table(pairs.into_iter().map(|(k, v)| (k.to_string(), v)).collect());
+        let table = |pairs: Vec<(&str, V)>| {
+            V::Table(pairs.into_iter().map(|(k, v)| (k.to_string(), v)).collect())
+        };
         let int = |n: u32| V::Integer(n as i64);
         match self {
             Action::Fader(n) => table(vec![("fader", int(*n))]),
+            Action::FaderStep { fader, step, steps } => table(vec![
+                ("strip", int(*fader)),
+                ("step", int(*step as u32)),
+                ("steps", int(*steps as u32)),
+            ]),
             Action::Bump(n) => table(vec![("bump", int(*n))]),
+            Action::Mode { mode, hold } => {
+                let mut pairs = vec![("mode", V::String(mode_key(mode).into()))];
+                if *hold {
+                    pairs.push(("hold", V::Boolean(true)));
+                }
+                table(pairs)
+            }
             Action::Sub(n) => table(vec![("sub", int(*n))]),
             Action::Macro(n) => table(vec![("macro", int(*n))]),
             Action::Key(k) if k == "go_0" => V::String("go".into()),
@@ -260,7 +392,10 @@ impl Action {
             Action::BankDown => V::String("bank_down".into()),
             Action::Param { path, step } => table(vec![
                 ("param", V::String(path.clone())),
-                ("step", V::Float(((*step as f64) * 10000.0).round() / 10000.0)),
+                (
+                    "step",
+                    V::Float(((*step as f64) * 10000.0).round() / 10000.0),
+                ),
             ]),
             Action::Osc { addr, args } => {
                 let args = args
@@ -273,7 +408,10 @@ impl Action {
                         _ => None,
                     })
                     .collect();
-                table(vec![("osc", V::String(addr.clone())), ("args", V::Array(args))])
+                table(vec![
+                    ("osc", V::String(addr.clone())),
+                    ("args", V::Array(args)),
+                ])
             }
         }
     }
@@ -318,7 +456,10 @@ impl Mapping {
     pub fn parse(text: &str) -> Result<MappingFile> {
         let file: MappingFile = toml::from_str(text)?;
         if file.format != FORMAT_VERSION {
-            bail!("unsupported mapping format {} (this build reads format {FORMAT_VERSION})", file.format);
+            bail!(
+                "unsupported mapping format {} (this build reads format {FORMAT_VERSION})",
+                file.format
+            );
         }
         Ok(file)
     }
@@ -354,6 +495,16 @@ impl Mapping {
         if let Some(ring) = &file.feedback.page_ring {
             if !device.knows(ring) {
                 bail!("feedback.page_ring: unknown control {ring:?}");
+            }
+        }
+        for c in &file.lock.sequence {
+            if !device.knows(c) {
+                bail!("lock.sequence: unknown control {c:?}");
+            }
+        }
+        for c in &file.lock.colors {
+            if parse_hex(c).is_none() {
+                bail!("lock.colors: {c:?} is not a \"#rrggbb\" colour");
             }
         }
         Ok(Self { file, bindings })
@@ -394,7 +545,14 @@ fn resolve_spec(spec: &BindSpec, device: &dyn Device) -> Result<Vec<Binding>> {
 /// `fader.1..3` -> [fader.1, fader.2, fader.3]. No range -> the name itself.
 pub fn expand(s: &str) -> Result<Vec<String>> {
     match split_range(s) {
-        Some((prefix, a, b, suffix)) => Ok((a..=b).map(|n| format!("{prefix}{n}{suffix}")).collect()),
+        Some((prefix, a, b, suffix)) if b >= a => {
+            Ok((a..=b).map(|n| format!("{prefix}{n}{suffix}")).collect())
+        }
+        // Counting down, e.g. a column of side buttons listed bottom to top.
+        Some((prefix, a, b, suffix)) => Ok((b..=a)
+            .rev()
+            .map(|n| format!("{prefix}{n}{suffix}"))
+            .collect()),
         None if s.contains("..") => bail!("bad range in {s:?} (expected e.g. fader.1..10)"),
         None => Ok(vec![s.to_string()]),
     }
@@ -403,14 +561,18 @@ pub fn expand(s: &str) -> Result<Vec<String>> {
 fn split_range(s: &str) -> Option<(&str, u32, u32, &str)> {
     let pos = s.find("..")?;
     let (left, right) = (&s[..pos], &s[pos + 2..]);
-    let digits_l = left.chars().rev().take_while(|c| c.is_ascii_digit()).count();
+    let digits_l = left
+        .chars()
+        .rev()
+        .take_while(|c| c.is_ascii_digit())
+        .count();
     let digits_r = right.chars().take_while(|c| c.is_ascii_digit()).count();
     if digits_l == 0 || digits_r == 0 {
         return None;
     }
     let a = left[left.len() - digits_l..].parse().ok()?;
     let b = right[..digits_r].parse().ok()?;
-    (b >= a).then_some((&left[..left.len() - digits_l], a, b, &right[digits_r..]))
+    Some((&left[..left.len() - digits_l], a, b, &right[digits_r..]))
 }
 
 /// A number field: `3`, `"3"` or a range `"1..10"` (k-th element is used).
@@ -422,16 +584,43 @@ fn pick_num(v: &toml::Value, k: usize, n: usize, field: &str) -> Result<u32> {
                 if !prefix.is_empty() || !suffix.is_empty() {
                     bail!("`{field}` range must be plain numbers, got {s:?}");
                 }
-                let len = (b - a + 1) as usize;
+                let len = (a.abs_diff(b) + 1) as usize;
                 if len != n {
                     bail!("`{field}` range {s:?} has {len} values but the control range has {n}");
                 }
-                Ok(a + k as u32)
+                Ok(if b >= a { a + k as u32 } else { a - k as u32 })
             } else {
-                s.trim().parse().map_err(|_| anyhow!("`{field}` must be a number or range, got {s:?}"))
+                s.trim()
+                    .parse()
+                    .map_err(|_| anyhow!("`{field}` must be a number or range, got {s:?}"))
             }
         }
         other => bail!("`{field}` must be a number or range, got {other}"),
+    }
+}
+
+/// Display name for a pad-grid mode.
+pub fn mode_name(mode: &str) -> &'static str {
+    match mode {
+        "cp" => "colour palettes",
+        "fp" => "focus palettes",
+        "bp" => "beam palettes",
+        "ip" => "intensity palettes",
+        "preset" => "presets",
+        "pages" => "fader pages",
+        _ => "faders",
+    }
+}
+
+/// Name used for a mode in mapping files.
+fn mode_key(mode: &str) -> &'static str {
+    match mode {
+        "cp" => "color_palettes",
+        "fp" => "focus_palettes",
+        "bp" => "beam_palettes",
+        "ip" => "intensity_palettes",
+        "preset" => "presets",
+        _ => "pages",
     }
 }
 
@@ -458,22 +647,35 @@ fn parse_action(v: &toml::Value, k: usize, n: usize) -> Result<Action> {
             other => bail!("unknown action {other:?}"),
         };
     }
-    let t = v.as_table().ok_or_else(|| anyhow!("`action` must be a name or a table"))?;
-    let kinds = ["fader", "bump", "key", "param", "sub", "macro", "osc", "cmd"];
-    let present: Vec<&str> = kinds.iter().copied().filter(|k| t.contains_key(*k)).collect();
+    let t = v
+        .as_table()
+        .ok_or_else(|| anyhow!("`action` must be a name or a table"))?;
+    let kinds = [
+        "fader", "bump", "key", "param", "sub", "macro", "osc", "cmd", "strip", "mode",
+    ];
+    let present: Vec<&str> = kinds
+        .iter()
+        .copied()
+        .filter(|k| t.contains_key(*k))
+        .collect();
     if present.len() != 1 {
         bail!("`action` needs exactly one of {kinds:?}, found {present:?}");
     }
     let allowed: &[&str] = match present[0] {
         "param" => &["param", "step"],
         "osc" => &["osc", "args"],
+        "strip" => &["strip", "step", "steps"],
+        "mode" => &["mode", "hold"],
         other => std::slice::from_ref(kinds.iter().find(|k| **k == other).unwrap()),
     };
     if let Some(extra) = t.keys().find(|key| !allowed.contains(&key.as_str())) {
         bail!("unexpected `{extra}` in a `{}` action", present[0]);
     }
     let s = |key: &str| -> Result<String> {
-        t[key].as_str().map(str::to_string).ok_or_else(|| anyhow!("`{key}` must be text"))
+        t[key]
+            .as_str()
+            .map(str::to_string)
+            .ok_or_else(|| anyhow!("`{key}` must be text"))
     };
     Ok(match present[0] {
         "fader" => Action::Fader(pick_num(&t["fader"], k, n, "fader")?),
@@ -482,6 +684,44 @@ fn parse_action(v: &toml::Value, k: usize, n: usize) -> Result<Action> {
         "macro" => Action::Macro(pick_num(&t["macro"], k, n, "macro")?),
         "key" => Action::Key(s("key")?),
         "cmd" => Action::Cmd(s("cmd")?),
+        "mode" => {
+            let name = s("mode")?;
+            let mode = match name.trim().to_ascii_lowercase().replace([' ', '-'], "_").as_str() {
+                "color_palettes" | "colour_palettes" | "cp" => "cp",
+                "focus_palettes" | "fp" => "fp",
+                "beam_palettes" | "bp" => "bp",
+                "intensity_palettes" | "ip" => "ip",
+                "presets" | "preset" => "preset",
+                "pages" | "fader_pages" => "pages",
+                other => bail!("unknown mode {other:?} (color_palettes, focus_palettes, beam_palettes, intensity_palettes, presets, pages)"),
+            };
+            let hold = match t.get("hold") {
+                None => false,
+                Some(toml::Value::Boolean(b)) => *b,
+                Some(other) => bail!("`hold` must be true or false, got {other}"),
+            };
+            Action::Mode {
+                mode: mode.into(),
+                hold,
+            }
+        }
+        "strip" => {
+            // `{ strip = 3 }` on a range of pads, bottom to top: pad k of n is step k+1.
+            let int = |key: &str, default: usize| -> Result<u8> {
+                match t.get(key) {
+                    None => Ok(default.min(255) as u8),
+                    Some(toml::Value::Integer(i)) if (1..=255).contains(i) => Ok(*i as u8),
+                    Some(other) => bail!("`{key}` must be a whole number 1-255, got {other}"),
+                }
+            };
+            let steps = int("steps", n.max(1))?;
+            let step = int("step", k + 1)?.min(steps);
+            Action::FaderStep {
+                fader: pick_num(&t["strip"], k, n, "strip")?,
+                step,
+                steps,
+            }
+        }
         "param" => {
             let step = match t.get("step") {
                 None => 0.015,
@@ -489,7 +729,10 @@ fn parse_action(v: &toml::Value, k: usize, n: usize) -> Result<Action> {
                 Some(toml::Value::Integer(i)) => *i as f32,
                 Some(other) => bail!("`step` must be a number, got {other}"),
             };
-            Action::Param { path: param_path(&s("param")?), step }
+            Action::Param {
+                path: param_path(&s("param")?),
+                step,
+            }
         }
         "osc" => {
             let addr = s("osc")?;
@@ -532,10 +775,16 @@ mod tests {
 
     #[test]
     fn ranges() {
-        assert_eq!(expand("fader.1..3").unwrap(), vec!["fader.1", "fader.2", "fader.3"]);
+        assert_eq!(
+            expand("fader.1..3").unwrap(),
+            vec!["fader.1", "fader.2", "fader.3"]
+        );
         assert_eq!(expand("pad.1.1..2").unwrap(), vec!["pad.1.1", "pad.1.2"]);
         assert_eq!(expand("note.54").unwrap(), vec!["note.54"]);
-        assert!(expand("fader.5..2").is_err());
+        assert_eq!(
+            expand("side.3..1").unwrap(),
+            vec!["side.3", "side.2", "side.1"]
+        );
     }
 
     #[test]
@@ -549,9 +798,21 @@ mod tests {
         assert_eq!(find("button.fader.9").action, Action::Bump(9));
         assert_eq!(find("note.13").action, Action::Bump(10));
         assert_eq!(find("note.54").action, Action::Key("go_0".into()));
-        assert_eq!(find("encoder.top.3").action, Action::Param { path: "color/hue".into(), step: 0.02 });
+        assert_eq!(
+            find("encoder.top.3").action,
+            Action::Param {
+                path: "color/hue".into(),
+                step: 0.02
+            }
+        );
         assert_eq!(find("encoder.top.3").when, Condition::FixtureSelected);
-        assert_eq!(find("encoder.right.3").action, Action::Param { path: "pan".into(), step: 0.003 });
+        assert_eq!(
+            find("encoder.right.3").action,
+            Action::Param {
+                path: "pan".into(),
+                step: 0.003
+            }
+        );
     }
 
     #[test]
@@ -587,7 +848,10 @@ mod tests {
             action = { fader = "1..4" }
         "#;
         let err = Mapping::resolve(Mapping::parse(bad).unwrap(), &dev).unwrap_err();
-        assert!(format!("{err:#}").contains("has 4 values but the control range has 3"), "{err:#}");
+        assert!(
+            format!("{err:#}").contains("has 4 values but the control range has 3"),
+            "{err:#}"
+        );
 
         let bad = r#"
             format = 1

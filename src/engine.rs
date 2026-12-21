@@ -15,7 +15,12 @@ use rosc::OscMessage;
 use tokio::sync::mpsc;
 use tracing::{debug, error, info, warn};
 
-use crate::devices::{ControlEvent, Device, DeviceInfo, EventKind, Feedback};
+#[path = "engine_modes.rs"]
+mod modes;
+#[path = "engine_lock.rs"]
+pub mod surface_lock;
+
+use crate::devices::{palette, ControlEvent, Device, DeviceInfo, EventKind, Feedback};
 use crate::eos::{self, cmd, EosClient, EosEvent};
 use crate::mapping::{Action, Condition, EosConfig, Mapping};
 use crate::midi;
@@ -29,6 +34,8 @@ const HAND_HOLD: Duration = Duration::from_millis(1500);
 const MAX_ENCODER_STEP: i32 = 12;
 /// Ignore Eos echoes of a fader for this long after we last moved it, so a
 /// late echo can't drag the motor back while someone is holding the fader.
+/// After a locked fader is let go, how long before its motor goes back.
+const LOCK_SNAP_AFTER: Duration = Duration::from_millis(400);
 const ECHO_GUARD: Duration = Duration::from_millis(300);
 /// After we drive a motor, ignore what that fader reports for this long:
 /// it's the motor travelling, not a person.
@@ -84,6 +91,14 @@ pub struct Status {
     pub selected: u32,
     pub faders: Vec<FaderView>,
     pub params: BTreeMap<String, f32>,
+    /// Pad-grid mode showing on the surface ("" = virtual faders).
+    pub pad_mode: String,
+    /// The surface is locked: its controls do nothing until unlocked.
+    pub locked: bool,
+    /// RGB colours shown on pads (the lock icon), over `surface`.
+    pub surface_rgb: HashMap<String, [u8; 3]>,
+    /// Last value sent to each control's LED / motor (mirrors the surface).
+    pub surface: HashMap<String, u8>,
     /// Playback: the active and pending cue of the selected cue list.
     pub cue_active: Option<eos::CueInfo>,
     pub cue_pending: Option<eos::CueInfo>,
@@ -104,7 +119,8 @@ pub struct Status {
 
 impl Status {
     pub fn eos_online(&self) -> bool {
-        self.eos_last_rx.is_some_and(|t| t.elapsed() < EOS_ONLINE_WINDOW)
+        self.eos_last_rx
+            .is_some_and(|t| t.elapsed() < EOS_ONLINE_WINDOW)
     }
 
     pub fn push_log(&mut self, kind: LogKind, text: impl Into<String>) {
@@ -173,6 +189,21 @@ pub struct Core {
     selection_gen: u64,
     /// Last position sent to each parameter fader's motor (layer B).
     param_motor: HashMap<String, u8>,
+    /// Pad-grid mode: "" = virtual faders, or cp/fp/bp/ip/preset/pages.
+    pad_mode: String,
+    /// Surface lock: when it locked, sequence progress, and timers.
+    locked: Option<Instant>,
+    lock_seq: (usize, Option<Instant>),
+    lock_snap_due: Option<Instant>,
+    lock_frame_due: Option<Instant>,
+    /// The console's own lockout, as last reported or set.
+    eos_locked: Option<bool>,
+    /// Palettes / presets by kind: list position -> (number, label).
+    palettes: HashMap<String, BTreeMap<u32, (String, String)>>,
+    /// Fader pages known to have something on them.
+    page_content: BTreeMap<u32, bool>,
+    scan: Option<modes::PageScan>,
+    last_scan: Option<Instant>,
     /// When a hand last moved each fader (resync leaves those alone).
     last_hand: HashMap<String, Instant>,
     /// Which layer the surface was last used on ("b" for X-Touch layer B).
@@ -236,6 +267,16 @@ impl Core {
             selection_gen: 0,
             param_motor: HashMap::new(),
             last_hand: HashMap::new(),
+            pad_mode: String::new(),
+            locked: None,
+            lock_seq: (0, None),
+            lock_snap_due: None,
+            lock_frame_due: None,
+            eos_locked: None,
+            palettes: HashMap::new(),
+            page_content: BTreeMap::new(),
+            scan: None,
+            last_scan: None,
             layer_b: false,
             selected: 0,
             page: 1,
@@ -255,7 +296,10 @@ impl Core {
         self.pickup.clear();
         self.params.clear();
         for (i, b) in mapping.bindings.iter().enumerate() {
-            self.by_control.entry(b.control.clone()).or_default().push(i);
+            self.by_control
+                .entry(b.control.clone())
+                .or_default()
+                .push(i);
             if let Action::Param { path, .. } = &b.action {
                 self.params.entry(path.clone()).or_default();
             }
@@ -278,7 +322,24 @@ impl Core {
     }
 
     fn feedback(&mut self, control: &str, value: u8) {
-        let msgs = self.device.encode(&Feedback { control: control.to_string(), value });
+        // While locked the surface shows the lock; motors still follow Eos.
+        if self.locked.is_some() && !self.device.is_motor(control) {
+            return;
+        }
+        self.feedback_raw(control, value);
+    }
+
+    fn feedback_raw(&mut self, control: &str, value: u8) {
+        let msgs = self.device.encode(&Feedback {
+            control: control.to_string(),
+            value,
+        });
+        if !msgs.is_empty() {
+            // Mirror what the surface shows, for the on-screen pad grid.
+            lock(&self.status)
+                .surface
+                .insert(control.to_string(), value);
+        }
         self.midi_out.extend(msgs);
     }
 
@@ -320,11 +381,16 @@ impl Core {
             }
             return true;
         }
-        let Some(&(target, at, closest)) = self.motor_targets.get(control) else { return false };
+        let Some(&(target, at, closest)) = self.motor_targets.get(control) else {
+            return false;
+        };
         let d = (phys - target).abs();
         // Still travelling, close enough, or still closing in on the target (a slow
         // motor, or one with short travel like fader 9): that's the motor, not a hand.
-        if now.saturating_duration_since(at) < MOTOR_SETTLE || d <= MOTOR_DEADBAND || d < closest - 0.005 {
+        if now.saturating_duration_since(at) < MOTOR_SETTLE
+            || d <= MOTOR_DEADBAND
+            || d < closest - 0.005
+        {
             if let Some(t) = self.motor_targets.get_mut(control) {
                 t.2 = closest.min(d);
             }
@@ -346,10 +412,41 @@ impl Core {
             .mapping
             .bindings
             .iter()
+            .filter(|b| !matches!(b.action, Action::FaderStep { .. }))
             .filter_map(|b| b.color.map(|c| (b.control.clone(), c)))
             .collect();
         for (c, v) in lit {
             self.feedback(&c, v);
+        }
+        let strips: std::collections::BTreeSet<u32> = self
+            .mapping
+            .bindings
+            .iter()
+            .filter_map(|b| match b.action {
+                Action::FaderStep { fader, .. } => Some(fader),
+                _ => None,
+            })
+            .collect();
+        for n in strips {
+            self.refresh_strip(n);
+        }
+    }
+
+    /// Light a virtual fader made of pads: lit up to the fader's level, the
+    /// top lit pad in its active colour, the rest off (as the Node Launchpad
+    /// bridge did: blue with a red top).
+    fn refresh_strip(&mut self, n: u32) {
+        if self.mode_active() {
+            return; // the grid is showing something else
+        }
+        // While bumped the fader is at full in Eos.
+        let level = if self.bumps.contains_key(&n) {
+            1.0
+        } else {
+            self.levels.get(&n).copied().unwrap_or(0.0)
+        };
+        for (control, v) in strip_colours(&self.mapping, n, level) {
+            self.feedback(&control, v);
         }
     }
 
@@ -405,8 +502,13 @@ impl Core {
     /// faders would otherwise sit at old positions until Eos changed them again.
     /// Faders under (or recently under) a hand are left alone.
     pub fn resync_motors(&mut self, now: Instant) {
-        let busy = |c: &str, touched: &std::collections::HashSet<String>, last: &HashMap<String, Instant>| {
-            touched.contains(c) || last.get(c).is_some_and(|t| now.saturating_duration_since(*t) < HAND_HOLD)
+        let busy = |c: &str,
+                    touched: &std::collections::HashSet<String>,
+                    last: &HashMap<String, Instant>| {
+            touched.contains(c)
+                || last
+                    .get(c)
+                    .is_some_and(|t| now.saturating_duration_since(*t) < HAND_HOLD)
         };
         let faders: Vec<(String, u32)> = self
             .mapping
@@ -422,12 +524,20 @@ impl Core {
             if busy(&control, &self.touched, &self.last_hand) || self.bumps.contains_key(&n) {
                 continue;
             }
-            let Some(&level) = self.levels.get(&n) else { continue };
+            let Some(&level) = self.levels.get(&n) else {
+                continue;
+            };
             let raw = self.mapping.file.to_surface(&control, level);
-            self.motor_targets.insert(control.clone(), (level, now, f32::MAX));
+            self.motor_targets
+                .insert(control.clone(), (level, now, f32::MAX));
             self.feedback(&control, raw);
         }
-        let held: Vec<String> = self.param_motor.keys().filter(|c| busy(c, &self.touched, &self.last_hand)).cloned().collect();
+        let held: Vec<String> = self
+            .param_motor
+            .keys()
+            .filter(|c| busy(c, &self.touched, &self.last_hand))
+            .cloned()
+            .collect();
         self.param_motor.retain(|c, _| held.contains(c));
         self.sync_param_faders();
     }
@@ -446,8 +556,14 @@ impl Core {
         // Layer switch (program change, or the first control used on the other
         // layer): put the faders where Eos says they should be.
         let on_b = ev.control.contains(".b.");
-        if ev.control.starts_with("program.") || (on_b != self.layer_b && self.device.knows(&ev.control)) {
-            self.layer_b = if ev.control.starts_with("program.") { ev.control == "program.1" } else { on_b };
+        if ev.control.starts_with("program.")
+            || (on_b != self.layer_b && self.device.knows(&ev.control))
+        {
+            self.layer_b = if ev.control.starts_with("program.") {
+                ev.control == "program.1"
+            } else {
+                on_b
+            };
             // Don't drive the fader the hand has just landed on.
             if let (Some(f), EventKind::Press) = (ev.control.strip_suffix(".touch"), ev.kind) {
                 self.touched.insert(f.to_string());
@@ -463,6 +579,9 @@ impl Core {
                 }
                 _ => {
                     self.touched.remove(fader);
+                    if self.locked.is_some() {
+                        self.lock_snap_due = Some(now + LOCK_SNAP_AFTER);
+                    }
                 }
             }
             return;
@@ -481,6 +600,14 @@ impl Core {
         if learn {
             return;
         }
+        // The lock sequence, and nothing else while locked.
+        if self.lock_input(&ev, now) {
+            return;
+        }
+        // A palette / page view on the grid takes the pads over.
+        if self.mode_pad(&ev.control, ev.kind == EventKind::Press, now) {
+            return;
+        }
         let Some(idxs) = self.by_control.get(&ev.control).cloned() else {
             debug!("unmapped control {} {:?}", ev.control, ev.kind);
             return;
@@ -497,35 +624,58 @@ impl Core {
             }
             let (action, control) = (b.action.clone(), b.control.clone());
             let (color, color_active) = (b.color, b.color_active);
+            let strip_pad = matches!(action, Action::FaderStep { .. } | Action::Mode { .. });
             match ev.kind {
+                _ if strip_pad => {}
                 EventKind::Press => {
                     if let Some(c) = color_active {
                         self.feedback(&control, c);
                     }
                 }
-                EventKind::Release
-                    if color_active.is_some() => {
-                        self.feedback(&control, color.unwrap_or(0));
-                    }
+                EventKind::Release if color_active.is_some() => {
+                    self.feedback(&control, color.unwrap_or(0));
+                }
                 _ => {}
             }
             self.run_action(i, &action, &control, ev.kind, now);
         }
     }
 
-    fn run_action(&mut self, i: usize, action: &Action, control: &str, kind: EventKind, now: Instant) {
+    fn run_action(
+        &mut self,
+        i: usize,
+        action: &Action,
+        control: &str,
+        kind: EventKind,
+        now: Instant,
+    ) {
         use EventKind::*;
         match (action, kind) {
             (Action::Fader(n), Absolute(v)) => self.fader_move(i, *n, v, now),
+            (Action::Mode { mode, hold }, Press) => self.mode_button(mode, *hold, true, now),
+            (Action::Mode { mode, hold }, Release) => self.mode_button(mode, *hold, false, now),
+            (Action::FaderStep { fader, step, steps }, Press) => {
+                let (level, _) = Action::step_levels(*step, *steps);
+                self.levels.insert(*fader, level);
+                self.send_fader(*fader, level, now);
+                self.set_fader_view(*fader, |v| {
+                    v.level = level;
+                    v.touched = Some(now);
+                });
+                self.refresh_strip(*fader);
+            }
             (Action::Bump(n), Press) => self.bump_on(*n, now),
             (Action::Bump(n), Release) => self.bump_off(*n, now),
-            (Action::Param { path, step }, Encoder(raw)) => self.param_turn(control, path, *step, raw),
+            (Action::Param { path, step }, Encoder(raw)) => {
+                self.param_turn(control, path, *step, raw)
+            }
             (Action::Param { path, .. }, Absolute(raw)) => {
                 let v = self.mapping.file.from_surface(control, raw);
                 // A fader with a touch sensor only counts while a hand is on it, so
                 // faders the surface moves by itself (e.g. on a layer change) never
                 // change the selection.
-                if self.device.knows(&format!("{control}.touch")) && !self.touched.contains(control) {
+                if self.device.knows(&format!("{control}.touch")) && !self.touched.contains(control)
+                {
                     return;
                 }
                 self.last_hand.insert(control.to_string(), Instant::now());
@@ -552,27 +702,35 @@ impl Core {
                 self.osc(cmd::new_command(text));
                 self.log(LogKind::Event, format!("Command: {text}"));
             }
-            (Action::Osc { addr, args }, Press) => {
-                self.osc(OscMessage { addr: addr.clone(), args: args.clone() })
-            }
+            (Action::Osc { addr, args }, Press) => self.osc(OscMessage {
+                addr: addr.clone(),
+                args: args.clone(),
+            }),
             (Action::Osc { addr, args }, Absolute(v)) => {
                 let mut args = args.clone();
                 args.push(rosc::OscType::Float(v));
-                self.osc(OscMessage { addr: addr.clone(), args })
+                self.osc(OscMessage {
+                    addr: addr.clone(),
+                    args,
+                })
             }
             _ => {}
         }
     }
 
     fn fader_move(&mut self, i: usize, n: u32, raw01: f32, now: Instant) {
-        let phys = self.mapping.file.from_surface(&self.mapping.bindings[i].control, raw01);
+        let phys = self
+            .mapping
+            .file
+            .from_surface(&self.mapping.bindings[i].control, raw01);
         if self.mapping.bindings[i].motor {
             let control = self.mapping.bindings[i].control.clone();
             if self.is_motor_echo(&control, phys, now) {
                 return;
             }
         }
-        self.last_hand.insert(self.mapping.bindings[i].control.clone(), now);
+        self.last_hand
+            .insert(self.mapping.bindings[i].control.clone(), now);
         let tol = self.mapping.file.behaviour.pickup_tolerance;
         // Motor faders are already where Eos is, so they never need pickup
         // (and a motor that stops a little short would otherwise never latch).
@@ -618,11 +776,17 @@ impl Core {
             v.bumped = true;
             v.level = 1.0;
         });
-        self.log(LogKind::Event, format!("Bump {n} on (was {:.0}%)", stored * 100.0));
+        self.refresh_strip(n);
+        self.log(
+            LogKind::Event,
+            format!("Bump {n} on (was {:.0}%)", stored * 100.0),
+        );
     }
 
     fn bump_off(&mut self, n: u32, now: Instant) {
-        let Some(stored) = self.bumps.remove(&n) else { return };
+        let Some(stored) = self.bumps.remove(&n) else {
+            return;
+        };
         self.levels.insert(n, stored);
         self.send_fader(n, stored, now);
         self.motors(n, stored);
@@ -630,7 +794,11 @@ impl Core {
             v.bumped = false;
             v.level = stored;
         });
-        self.log(LogKind::Event, format!("Bump {n} off, back to {:.0}%", stored * 100.0));
+        self.refresh_strip(n);
+        self.log(
+            LogKind::Event,
+            format!("Bump {n} off, back to {:.0}%", stored * 100.0),
+        );
     }
 
     fn page_by(&mut self, delta: i32, now: Instant) {
@@ -660,6 +828,8 @@ impl Core {
 
     /// Called when `page_sync_due` passes: put motors where Eos says they are.
     pub fn tick(&mut self, now: Instant) {
+        self.scan_tick(now);
+        self.lock_tick(now);
         if self.page_sync_due.is_some_and(|t| now >= t) {
             self.page_sync_due = None;
             let levels: Vec<(u32, f32)> = self
@@ -779,14 +949,27 @@ impl Core {
             let level = if !selected {
                 Some(0.0)
             } else {
-                self.best_wheel(&path).and_then(|(_, (name, shown, value, _))| {
-                    // Only levels Eos shows as a percentage map onto a fader.
-                    let percent = !matches!(path.as_str(), "pan" | "tilt" | "zoom" | "color/hue" | "ctc" | "color_wheel" | "gobo" | "gobo_rotate");
-                    (percent && eos::wheel_rank(&path, name) == Some(0))
-                        .then(|| value.or_else(|| shown.trim_end_matches('%').trim().parse().ok()))
-                        .flatten()
-                        .map(|v| (v / 100.0).clamp(0.0, 1.0))
-                })
+                self.best_wheel(&path)
+                    .and_then(|(_, (name, shown, value, _))| {
+                        // Only levels Eos shows as a percentage map onto a fader.
+                        let percent = !matches!(
+                            path.as_str(),
+                            "pan"
+                                | "tilt"
+                                | "zoom"
+                                | "color/hue"
+                                | "ctc"
+                                | "color_wheel"
+                                | "gobo"
+                                | "gobo_rotate"
+                        );
+                        (percent && eos::wheel_rank(&path, name) == Some(0))
+                            .then(|| {
+                                value.or_else(|| shown.trim_end_matches('%').trim().parse().ok())
+                            })
+                            .flatten()
+                            .map(|v| (v / 100.0).clamp(0.0, 1.0))
+                    })
             };
             let Some(level) = level else { continue };
             let raw = self.mapping.file.to_surface(&control, level);
@@ -829,7 +1012,7 @@ impl Core {
                 // New TCP session: Eos forgets subscriptions, so set them up again.
                 let (bank, count) = (self.bank(), self.mapping.file.fader_bank.count);
                 self.osc(cmd::set_user(self.eos_user));
-        self.osc(cmd::subscribe());
+                self.osc(cmd::subscribe());
                 self.osc(cmd::ping());
                 self.osc(cmd::fader_bank_config(bank, count));
                 self.osc(cmd::get_selected_count());
@@ -846,7 +1029,9 @@ impl Core {
         }
         {
             let mut st = lock(&self.status);
-            let first = st.eos_last_rx.is_none_or(|t| t.elapsed() >= EOS_ONLINE_WINDOW);
+            let first = st
+                .eos_last_rx
+                .is_none_or(|t| t.elapsed() >= EOS_ONLINE_WINDOW);
             st.eos_last_rx = Some(now);
             st.osc_rx += 1;
             if first {
@@ -874,7 +1059,11 @@ impl Core {
                     s.params.insert(p, value);
                 }
             }
-            EosEvent::Wheel { index, label, value } => {
+            EosEvent::Wheel {
+                index,
+                label,
+                value,
+            } => {
                 let before = self.has_selection();
                 // First wheel of a new selection: forget the old list, so an index
                 // that used to be (say) Iris can't turn whatever sits there now.
@@ -891,6 +1080,7 @@ impl Core {
                     self.refresh_rings();
                 }
             }
+            EosEvent::Locked(on) => self.eos_lock_event(on, now),
             EosEvent::CueText { pending, text } => {
                 let cue = eos::parse_cue_text(&text);
                 let mut st = lock(&self.status);
@@ -901,6 +1091,11 @@ impl Core {
                 }
             }
             EosEvent::CueProgress(p) => lock(&self.status).cue_progress = Some(p),
+            EosEvent::FaderName { .. }
+            | EosEvent::PaletteCount { .. }
+            | EosEvent::Palette { .. } => {
+                self.mode_eos(&ev);
+            }
             EosEvent::ActiveChan(text) => {
                 if self.active_chan.as_deref() != Some(text.as_str()) {
                     self.active_chan = Some(text.clone());
@@ -929,11 +1124,16 @@ impl Core {
         if self.bumps.contains_key(&n) {
             return; // our own bump echo; keep the stored level
         }
-        if self.last_sent.get(&n).is_some_and(|t| now.duration_since(*t) < ECHO_GUARD) {
+        if self
+            .last_sent
+            .get(&n)
+            .is_some_and(|t| now.duration_since(*t) < ECHO_GUARD)
+        {
             return; // echo of a move we just made
         }
         self.levels.insert(n, level);
         self.motors(n, level);
+        self.refresh_strip(n);
         let tol = self.mapping.file.behaviour.pickup_tolerance;
         let mut waiting = false;
         for (i, b) in self.mapping.bindings.iter().enumerate() {
@@ -962,15 +1162,23 @@ impl Core {
         let mut st = lock(&self.status);
         st.selected = self.selected;
         st.params.clear();
-        st.push_log(LogKind::Event, format!("Selection: {} channel(s)", self.selected));
+        st.push_log(
+            LogKind::Event,
+            format!("Selection: {} channel(s)", self.selected),
+        );
     }
 
     pub fn shutdown(&mut self) {
         let b = &self.mapping.file.behaviour;
         let (zero_motors, zero_eos) = (b.zero_motors_on_exit, b.zero_eos_faders_on_exit);
         if zero_motors {
-            let motors: Vec<String> =
-                self.mapping.bindings.iter().filter(|b| b.motor).map(|b| b.control.clone()).collect();
+            let motors: Vec<String> = self
+                .mapping
+                .bindings
+                .iter()
+                .filter(|b| b.motor)
+                .map(|b| b.control.clone())
+                .collect();
             for c in motors {
                 let bottom = self.mapping.file.to_surface(&c, 0.0);
                 self.feedback(&c, bottom);
@@ -990,9 +1198,68 @@ impl Core {
 // Running it
 // ---------------------------------------------------------------------------
 
+/// Colours for the pads of virtual fader `n` at `level`: lit up to the level,
+/// the top lit pad in its active colour (default red), the rest in its colour
+/// (default blue), unlit pads off. Same look as the Node Launchpad bridge.
+pub fn strip_colours(mapping: &Mapping, n: u32, level: f32) -> Vec<(String, u8)> {
+    let pads: Vec<(&str, f32, Option<u8>, Option<u8>)> = mapping
+        .bindings
+        .iter()
+        .filter_map(|b| match b.action {
+            Action::FaderStep { fader, step, steps } if fader == n => Some((
+                b.control.as_str(),
+                Action::step_levels(step, steps).1,
+                b.color,
+                b.color_active,
+            )),
+            _ => None,
+        })
+        .collect();
+    // Light as many pads as the level is nearest to (at least one above 0), so
+    // every change Eos makes shows, not only those that pass a pad's exact level.
+    let steps = mapping
+        .bindings
+        .iter()
+        .filter_map(|b| match b.action {
+            Action::FaderStep { fader, steps, .. } if fader == n => Some(steps),
+            _ => None,
+        })
+        .max()
+        .unwrap_or(1)
+        .max(1) as f32;
+    let lit = if level <= 0.0 {
+        0.0
+    } else {
+        (level * steps).round().max(1.0) / steps
+    };
+    let on = |at: f32| lit > 0.0 && at <= lit + 0.004;
+    let top = pads
+        .iter()
+        .filter(|p| on(p.1))
+        .map(|p| p.1)
+        .fold(f32::MIN, f32::max);
+    pads.into_iter()
+        .map(|(control, at, color, active)| {
+            let v = if !on(at) {
+                0
+            } else if at == top {
+                active.unwrap_or(palette::RED)
+            } else {
+                color.unwrap_or(palette::BLUE)
+            };
+            (control.to_string(), v)
+        })
+        .collect()
+}
+
+#[allow(clippy::large_enum_variant)]
 pub enum Command {
     Stop,
     ReloadMapping(Mapping),
+    /// A control used from the screen (e.g. a pad clicked in the Live view).
+    Control(ControlEvent),
+    /// Lock or unlock the surface from the app.
+    SetLock(bool),
 }
 
 #[derive(Clone)]
@@ -1040,7 +1307,10 @@ pub fn start(cfg: BridgeConfig, status: Shared, repaint: Repaint) -> BridgeHandl
     let thread = std::thread::Builder::new()
         .name("bridge".into())
         .spawn(move || {
-            let rt = match tokio::runtime::Builder::new_current_thread().enable_all().build() {
+            let rt = match tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+            {
                 Ok(rt) => rt,
                 Err(e) => {
                     lock(&status).error = Some(format!("runtime: {e}"));
@@ -1061,7 +1331,10 @@ pub fn start(cfg: BridgeConfig, status: Shared, repaint: Repaint) -> BridgeHandl
             repaint();
         })
         .expect("spawn bridge thread");
-    BridgeHandle { cmd: tx, thread: Some(thread) }
+    BridgeHandle {
+        cmd: tx,
+        thread: Some(thread),
+    }
 }
 
 async fn sleep_until_opt(t: Option<Instant>) {
@@ -1112,7 +1385,10 @@ async fn run(
             _ => format!("{}:{} (TCP)", cfg.eos.host, cfg.eos.tcp_port),
         };
         st.eos_last_rx = None;
-        st.push_log(LogKind::Info, format!("Starting {} on {}", info.name, cfg.midi_in));
+        st.push_log(
+            LogKind::Info,
+            format!("Starting {} on {}", info.name, cfg.midi_in),
+        );
     }
 
     let (midi_tx, mut midi_rx) = mpsc::unbounded_channel();
@@ -1135,11 +1411,13 @@ async fn run(
     loop {
         flush(&mut core, &mut output, &eos, &status).await;
         repaint();
-        let due = core.page_sync_due;
+        let due = core.next_due();
         tokio::select! {
             c = cmd_rx.recv() => match c {
                 None | Some(Command::Stop) => break,
                 Some(Command::ReloadMapping(m)) => core.set_mapping(m),
+                Some(Command::Control(ev)) => core.on_control(ev, Instant::now()),
+                Some(Command::SetLock(on)) => core.set_locked(on, Instant::now()),
             },
             Some(bytes) = midi_rx.recv() => {
                 // Take the whole burst a fader move produces before sending, so
@@ -1207,7 +1485,12 @@ fn is_fader_level(addr: &str) -> bool {
         .unwrap_or(false)
 }
 
-async fn flush(core: &mut Core, out: &mut midir::MidiOutputConnection, eos: &EosClient, status: &Shared) {
+async fn flush(
+    core: &mut Core,
+    out: &mut midir::MidiOutputConnection,
+    eos: &EosClient,
+    status: &Shared,
+) {
     coalesce(core);
     let n = core.osc_out.len() as u64;
     for m in core.osc_out.drain(..) {
@@ -1263,16 +1546,37 @@ mod tests {
         c.osc_out.clear();
 
         // Echo within the guard window is ignored (no motor fight).
-        c.on_eos(EosEvent::FaderLevel { bank: 1, index: 3, level: 0.2 }, t0 + Duration::from_millis(50));
+        c.on_eos(
+            EosEvent::FaderLevel {
+                bank: 1,
+                index: 3,
+                level: 0.2,
+            },
+            t0 + Duration::from_millis(50),
+        );
         assert!(c.midi_out.is_empty());
 
         // A change made on the console later moves the motor.
-        c.on_eos(EosEvent::FaderLevel { bank: 1, index: 3, level: 0.5 }, t0 + Duration::from_secs(1));
+        c.on_eos(
+            EosEvent::FaderLevel {
+                bank: 1,
+                index: 3,
+                level: 0.5,
+            },
+            t0 + Duration::from_secs(1),
+        );
         assert_eq!(c.midi_out, vec![vec![0xB0, 3, 64]]);
 
         // Fader 10 lives on CC 23.
         c.midi_out.clear();
-        c.on_eos(EosEvent::FaderLevel { bank: 1, index: 10, level: 1.0 }, t0 + Duration::from_secs(1));
+        c.on_eos(
+            EosEvent::FaderLevel {
+                bank: 1,
+                index: 10,
+                level: 1.0,
+            },
+            t0 + Duration::from_secs(1),
+        );
         assert_eq!(c.midi_out, vec![vec![0xB0, 23, 127]]);
     }
 
@@ -1280,12 +1584,26 @@ mod tests {
     fn bump_restores_previous_level_even_after_echo() {
         let mut c = core();
         let t0 = Instant::now();
-        c.on_eos(EosEvent::FaderLevel { bank: 1, index: 2, level: 0.4 }, t0);
+        c.on_eos(
+            EosEvent::FaderLevel {
+                bank: 1,
+                index: 2,
+                level: 0.4,
+            },
+            t0,
+        );
         c.midi_out.clear();
         c.on_midi(&[0x90, 41, 127], t0); // bump 2 on
         assert_eq!(c.osc_out.last().unwrap().args, vec![OscType::Float(1.0)]);
         // Eos echoes full while held: must not overwrite the stored level.
-        c.on_eos(EosEvent::FaderLevel { bank: 1, index: 2, level: 1.0 }, t0 + Duration::from_secs(1));
+        c.on_eos(
+            EosEvent::FaderLevel {
+                bank: 1,
+                index: 2,
+                level: 1.0,
+            },
+            t0 + Duration::from_secs(1),
+        );
         c.osc_out.clear();
         c.on_midi(&[0x80, 41, 0], t0 + Duration::from_secs(2)); // release
         assert_eq!(c.osc_out[0].addr, "/eos/fader/1/2");
@@ -1298,12 +1616,30 @@ mod tests {
         let mut c = core();
         let t0 = Instant::now();
         // Eos puts fader 9 at full; the motor drives up but stops short and hunts.
-        c.on_eos(EosEvent::FaderLevel { bank: 1, index: 9, level: 1.0 }, t0);
+        c.on_eos(
+            EosEvent::FaderLevel {
+                bank: 1,
+                index: 9,
+                level: 1.0,
+            },
+            t0,
+        );
         c.osc_out.clear();
-        for (ms, v) in [(50u64, 40u8), (200, 110), (400, 121), (900, 122), (1500, 120), (3000, 121)] {
+        for (ms, v) in [
+            (50u64, 40u8),
+            (200, 110),
+            (400, 121),
+            (900, 122),
+            (1500, 120),
+            (3000, 121),
+        ] {
             c.on_midi(&[0xB0, 9, v], t0 + Duration::from_millis(ms));
         }
-        assert!(c.osc_out.is_empty(), "motor travel leaked to Eos: {:?}", c.osc_out);
+        assert!(
+            c.osc_out.is_empty(),
+            "motor travel leaked to Eos: {:?}",
+            c.osc_out
+        );
         // Someone pulls it down: that does go to Eos.
         c.on_midi(&[0xB0, 9, 90], t0 + Duration::from_millis(4000));
         c.on_midi(&[0xB0, 9, 80], t0 + Duration::from_millis(4050));
@@ -1317,12 +1653,33 @@ mod tests {
         c.mapping.file.travel.insert("fader.9".into(), [10, 116]);
         let t0 = Instant::now();
         // Motor kept just inside the calibrated ends.
-        c.on_eos(EosEvent::FaderLevel { bank: 1, index: 9, level: 1.0 }, t0);
+        c.on_eos(
+            EosEvent::FaderLevel {
+                bank: 1,
+                index: 9,
+                level: 1.0,
+            },
+            t0,
+        );
         assert_eq!(c.midi_out.last().unwrap(), &vec![0xB0, 9, 114]);
-        c.on_eos(EosEvent::FaderLevel { bank: 1, index: 9, level: 0.0 }, t0);
+        c.on_eos(
+            EosEvent::FaderLevel {
+                bank: 1,
+                index: 9,
+                level: 0.0,
+            },
+            t0,
+        );
         assert_eq!(c.midi_out.last().unwrap(), &vec![0xB0, 9, 12]);
         // Other faders keep the full range.
-        c.on_eos(EosEvent::FaderLevel { bank: 1, index: 8, level: 1.0 }, t0);
+        c.on_eos(
+            EosEvent::FaderLevel {
+                bank: 1,
+                index: 8,
+                level: 1.0,
+            },
+            t0,
+        );
         assert_eq!(c.midi_out.last().unwrap(), &vec![0xB0, 8, 127]);
         // Fader 9 at its physical top/bottom reads as 100% / 0% in Eos.
         c.motor_targets.clear();
@@ -1337,12 +1694,23 @@ mod tests {
     fn bump_release_ignores_motor_travel() {
         let mut c = core();
         let t0 = Instant::now();
-        c.on_eos(EosEvent::FaderLevel { bank: 1, index: 4, level: 0.3 }, t0);
+        c.on_eos(
+            EosEvent::FaderLevel {
+                bank: 1,
+                index: 4,
+                level: 0.3,
+            },
+            t0,
+        );
         c.on_midi(&[0x90, 43, 127], t0); // bump 4
         c.on_midi(&[0xB0, 4, 120], t0 + Duration::from_millis(300)); // motor heading to full
         c.osc_out.clear();
         c.on_midi(&[0x80, 43, 0], t0 + Duration::from_millis(500));
-        assert_eq!(c.osc_out[0].args, vec![OscType::Float(0.3)], "restores the real level, not motor position");
+        assert_eq!(
+            c.osc_out[0].args,
+            vec![OscType::Float(0.3)],
+            "restores the real level, not motor position"
+        );
     }
 
     #[test]
@@ -1363,7 +1731,13 @@ mod tests {
         c.on_midi(&[0x90, 49, 127], t0);
         assert_eq!(
             addrs(&mut c),
-            vec!["/eos/key/go_0", "/eos/key/stop", "/eos/fader/1/page/1", "/eos/fader/1/page/-1", "/eos/fader/1/page/-1"]
+            vec![
+                "/eos/key/go_0",
+                "/eos/key/stop",
+                "/eos/fader/1/page/1",
+                "/eos/fader/1/page/-1",
+                "/eos/fader/1/page/-1"
+            ]
         );
         assert_eq!(c.page, 1, "page never goes below 1");
         assert_eq!(c.midi_out.last().unwrap(), &vec![0xB0, 22, 0]);
@@ -1382,7 +1756,14 @@ mod tests {
     }
 
     fn eos_wheel(c: &mut Core, index: u32, label: &str) {
-        c.on_eos(EosEvent::Wheel { index, label: label.into(), value: None }, Instant::now());
+        c.on_eos(
+            EosEvent::Wheel {
+                index,
+                label: label.into(),
+                value: None,
+            },
+            Instant::now(),
+        );
     }
 
     #[test]
@@ -1394,7 +1775,7 @@ mod tests {
         eos_wheel(&mut c, 2, "Red  [25]");
         assert!(c.midi_out.contains(&vec![0xB0, 28, 102])); // B1 intens 80%
         assert!(c.midi_out.contains(&vec![0xB0, 29, 32])); // B2 red 25%
-        // Nothing selected: they drop to the bottom.
+                                                           // Nothing selected: they drop to the bottom.
         c.midi_out.clear();
         c.on_eos(EosEvent::ActiveChan(String::new()), t0);
         assert!(c.midi_out.contains(&vec![0xB0, 28, 0]));
@@ -1405,10 +1786,24 @@ mod tests {
     fn faders_catch_up_after_a_layer_switch() {
         let mut c = core();
         let t0 = Instant::now();
-        c.on_eos(EosEvent::FaderLevel { bank: 1, index: 2, level: 1.0 }, t0);
+        c.on_eos(
+            EosEvent::FaderLevel {
+                bank: 1,
+                index: 2,
+                level: 1.0,
+            },
+            t0,
+        );
         // On layer B, Eos moves fader 2; the surface ignores it there.
         c.on_midi(&[0xB0, 111, 127], t0);
-        c.on_eos(EosEvent::FaderLevel { bank: 1, index: 2, level: 0.5 }, t0);
+        c.on_eos(
+            EosEvent::FaderLevel {
+                bank: 1,
+                index: 2,
+                level: 0.5,
+            },
+            t0,
+        );
         c.midi_out.clear();
         // Back on layer A: the first layer A control puts fader 2 at 50%.
         c.on_midi(&[0xB0, 101, 127], t0 + Duration::from_secs(3));
@@ -1417,6 +1812,244 @@ mod tests {
         c.midi_out.clear();
         c.on_midi(&[0xC0, 0], t0 + Duration::from_secs(4));
         assert!(c.midi_out.contains(&vec![0xB0, 2, 64]));
+    }
+
+    fn launchpad() -> Core {
+        let dev = crate::devices::launchpad::build(crate::devices::launchpad::Model::Mk2);
+        let file = Mapping::parse(include_str!("../mappings/launchpad.eosmap")).unwrap();
+        let m = Mapping::resolve(file, &dev).unwrap();
+        Core::new(Box::new(dev), m, Arc::new(Mutex::new(Status::default())))
+    }
+
+    #[test]
+    fn launchpad_virtual_faders() {
+        let mut c = launchpad();
+        let t0 = Instant::now();
+        c.startup();
+        c.midi_out.clear();
+        c.osc_out.clear();
+        // Column 3, rows 2-8: row 5 (4th pad of 7) -> fader 3 at 4/7.
+        c.on_midi(&[0x90, 53, 127], t0);
+        assert_eq!(c.osc_out[0].addr, "/eos/fader/1/3");
+        assert_eq!(c.osc_out[0].args, vec![OscType::Float(4.0 / 7.0)]);
+        assert!(c.midi_out.contains(&vec![0x90, 23, palette::BLUE]));
+        assert!(c.midi_out.contains(&vec![0x90, 53, palette::RED]));
+        assert!(c.midi_out.contains(&vec![0x90, 63, 0]));
+        // Lowest strip pad -> 0%.
+        c.osc_out.clear();
+        c.on_midi(&[0x90, 23, 127], t0);
+        assert_eq!(c.osc_out[0].args, vec![OscType::Float(0.0)]);
+        // Bottom row: bump 3 lights the whole strip while held.
+        c.midi_out.clear();
+        c.osc_out.clear();
+        c.on_midi(&[0x90, 13, 127], t0 + Duration::from_secs(1));
+        assert_eq!(c.osc_out[0].args, vec![OscType::Float(1.0)]);
+        assert!(c.midi_out.contains(&vec![0x90, 83, palette::RED]));
+        c.on_midi(&[0x90, 13, 0], t0 + Duration::from_secs(2));
+        // Eos moves fader 9: the side column (notes 29..89 bottom to top) follows.
+        c.midi_out.clear();
+        let full = EosEvent::FaderLevel {
+            bank: 1,
+            index: 9,
+            level: 1.0,
+        };
+        c.on_eos(full, t0 + Duration::from_secs(3));
+        assert!(c.midi_out.contains(&vec![0x90, 29, palette::BLUE]));
+        assert!(c.midi_out.contains(&vec![0x90, 89, palette::RED]));
+        // GO on the first top button.
+        c.osc_out.clear();
+        c.on_midi(&[0xB0, 104, 127], t0);
+        assert_eq!(addrs(&mut c), vec!["/eos/key/go_0"]);
+    }
+
+    #[test]
+    fn launchpad_strips_follow_small_eos_changes() {
+        let mut c = launchpad();
+        let t0 = Instant::now();
+        c.startup();
+        for (level, lit) in [
+            (0.1, 1),
+            (0.3, 2),
+            (0.5, 4),
+            (0.62, 4),
+            (0.66, 5),
+            (1.0, 7),
+            (0.0, 0),
+        ] {
+            c.midi_out.clear();
+            c.on_eos(
+                EosEvent::FaderLevel {
+                    bank: 1,
+                    index: 2,
+                    level,
+                },
+                t0,
+            );
+            let on: Vec<u8> = (2..=8u8)
+                .filter(|r| c.midi_out.iter().any(|m| m[1] == r * 10 + 2 && m[2] != 0))
+                .collect();
+            assert_eq!(on.len(), lit, "level {level}: {on:?}");
+        }
+    }
+
+    #[test]
+    fn launchpad_lock_sequence() {
+        let mut c = launchpad();
+        let t0 = Instant::now();
+        c.startup();
+        let sweep = |c: &mut Core, t: Instant| {
+            for cc in [111u8, 110, 109, 108] {
+                c.on_midi(&[0xB0, cc, 127], t);
+                c.on_midi(&[0xB0, cc, 0], t);
+            }
+        };
+        sweep(&mut c, t0);
+        assert!(lock(&c.status).locked);
+        assert!(c.pad_mode.is_empty(), "lock leaves no pad mode on");
+        // The padlock goes out as RGB SysEx.
+        assert!(c.midi_out.iter().any(|m| m[0] == 0xF0 && m[6] == 0x0B));
+        c.osc_out.clear();
+        c.on_midi(&[0x90, 53, 127], t0);
+        c.on_midi(&[0xB0, 104, 127], t0); // GO
+        assert!(c.osc_out.is_empty(), "locked: {:?}", addrs(&mut c));
+        // Eos changes don't paint over the lock.
+        c.midi_out.clear();
+        c.on_eos(
+            EosEvent::FaderLevel {
+                bank: 1,
+                index: 3,
+                level: 1.0,
+            },
+            t0,
+        );
+        assert!(c.midi_out.is_empty());
+        // The icon animates.
+        c.tick(t0 + Duration::from_millis(100));
+        assert!(!c.midi_out.is_empty());
+        // Same sweep unlocks; the strip shows Eos's level again.
+        c.midi_out.clear();
+        sweep(&mut c, t0 + Duration::from_secs(1));
+        assert!(!lock(&c.status).locked);
+        assert!(c.midi_out.contains(&vec![0x90, 83, palette::RED]));
+        c.on_midi(&[0x90, 53, 127], t0 + Duration::from_secs(2));
+        assert_eq!(addrs(&mut c), vec!["/eos/key/console_lockout", "/eos/fader/1/3"]);
+    }
+
+    #[test]
+    fn lock_follows_and_drives_the_console() {
+        let mut c = core();
+        let t0 = Instant::now();
+        c.startup();
+        c.mapping.file.lock.lock_eos = true;
+        c.osc_out.clear();
+        // Shift+Escape on Eos locks the surface; unlocking Eos unlocks it.
+        c.on_eos(EosEvent::Locked(true), t0);
+        assert!(lock(&c.status).locked);
+        assert!(c.osc_out.is_empty(), "no toggle back to Eos");
+        c.on_eos(EosEvent::Locked(false), t0);
+        assert!(!lock(&c.status).locked);
+        // Locking from the surface/app locks the console too, once.
+        c.set_locked(true, t0);
+        assert_eq!(addrs(&mut c), vec!["/eos/key/console_lockout"]);
+        c.on_eos(EosEvent::Locked(true), t0);
+        assert!(c.osc_out.is_empty());
+        c.set_locked(false, t0);
+        assert_eq!(addrs(&mut c), vec!["/eos/key/console_lockout"]);
+        assert!(!lock(&c.status).locked);
+    }
+
+    #[test]
+    fn locked_xtouch_faders_go_back() {
+        let mut c = core();
+        let t0 = Instant::now();
+        c.startup();
+        c.on_eos(
+            EosEvent::FaderLevel {
+                bank: 1,
+                index: 2,
+                level: 0.5,
+            },
+            t0,
+        );
+        c.set_locked(true, t0);
+        c.osc_out.clear();
+        c.midi_out.clear();
+        c.on_midi(&[0xB0, 2, 100], t0 + Duration::from_secs(2));
+        c.on_midi(&[0xB0, 2, 120], t0 + Duration::from_secs(2));
+        assert!(c.osc_out.is_empty());
+        c.tick(t0 + Duration::from_secs(3));
+        let raw = c.mapping.file.to_surface("fader.2", 0.5);
+        assert!(c.midi_out.contains(&vec![0xB0, 2, raw]), "{:?}", c.midi_out);
+        // A slow sequence doesn't count.
+        let seq = c.mapping.file.lock.sequence.clone();
+        assert!(!seq.is_empty());
+        c.set_locked(false, t0);
+        for (i, _) in seq.iter().enumerate() {
+            let note = if i % 2 == 0 { 49 } else { 50 };
+            c.on_midi(&[0x90, note, 127], t0 + Duration::from_secs(10 * i as u64));
+        }
+        assert!(!lock(&c.status).locked);
+    }
+
+    #[test]
+    fn launchpad_palette_mode_fires_palettes() {
+        let mut c = launchpad();
+        let t0 = Instant::now();
+        c.startup();
+        c.osc_out.clear();
+        // Top 5 = colour palettes: asks Eos how many there are.
+        c.on_midi(&[0xB0, 108, 127], t0);
+        c.on_midi(&[0xB0, 108, 0], t0);
+        assert_eq!(addrs(&mut c), vec!["/eos/get/cp/count"]);
+        c.on_eos(
+            EosEvent::PaletteCount {
+                kind: "cp".into(),
+                count: 1,
+            },
+            t0,
+        );
+        assert_eq!(addrs(&mut c), vec!["/eos/get/cp/index/0"]);
+        c.midi_out.clear();
+        let red = EosEvent::Palette {
+            kind: "cp".into(),
+            index: 0,
+            number: "12".into(),
+            label: "Deep Red".into(),
+        };
+        c.on_eos(red, t0);
+        // First slot is the top-left pad, coloured from its label.
+        assert!(c.midi_out.contains(&vec![0x90, 81, palette::RED]));
+        c.on_midi(&[0x90, 81, 127], t0);
+        assert_eq!(addrs(&mut c), vec!["/eos/cp/12/fire"]);
+        // Tap top 5 again: back to faders, pads move no fader while in the mode.
+        c.on_midi(&[0xB0, 108, 127], t0);
+        c.on_midi(&[0x90, 53, 127], t0);
+        assert_eq!(addrs(&mut c), vec!["/eos/fader/1/3"]);
+    }
+
+    #[test]
+    fn launchpad_hold_shows_fader_pages() {
+        let mut c = launchpad();
+        let t0 = Instant::now();
+        c.startup();
+        c.osc_out.clear();
+        c.on_midi(&[0xB0, 111, 127], t0); // hold top 8
+        assert!(addrs(&mut c)
+            .iter()
+            .any(|a| a.starts_with("/eos/fader/2/config/1/")));
+        // Second pad on the top row = page 2.
+        c.on_midi(&[0x90, 82, 127], t0);
+        let sent = addrs(&mut c);
+        assert!(
+            sent.iter().any(|a| a.starts_with("/eos/fader/1/config/2/")),
+            "{sent:?}"
+        );
+        // Let go: the strips come back.
+        c.midi_out.clear();
+        c.on_midi(&[0xB0, 111, 0], t0);
+        assert!(!c.midi_out.is_empty());
+        c.on_midi(&[0x90, 53, 127], t0);
+        assert_eq!(addrs(&mut c), vec!["/eos/fader/1/3"]);
     }
 
     #[test]
@@ -1430,7 +2063,10 @@ mod tests {
         eos_wheel(&mut c, 1, "Intens  [0]");
         c.osc_out.clear();
         c.on_midi(&[0xB0, 40, 65], t0); // B top 4 = iris
-        assert!(wheel(&mut c, "/eos/active/wheel/coarse/9").is_empty(), "stale wheel 9 must not be turned");
+        assert!(
+            wheel(&mut c, "/eos/active/wheel/coarse/9").is_empty(),
+            "stale wheel 9 must not be turned"
+        );
     }
 
     #[test]
@@ -1449,7 +2085,10 @@ mod tests {
         assert_eq!(wheel(&mut c, "/eos/active/wheel/fine/6"), vec![-1.0]);
         assert_eq!(wheel(&mut c, "/eos/active/wheel/coarse/7"), vec![1.0]);
         let st = lock(&c.status);
-        assert_eq!(st.param_text.get("color/hue").map(String::as_str), Some("120"));
+        assert_eq!(
+            st.param_text.get("color/hue").map(String::as_str),
+            Some("120")
+        );
         assert!((st.params["color/hue"] - 120.0 / 360.0).abs() < 1e-4);
     }
 
@@ -1463,7 +2102,10 @@ mod tests {
         assert_eq!(wheel(&mut c, "/eos/wheel/coarse/pan"), vec![1.0, 2.0, -1.0]);
         c.on_midi(&[0xB0, 20, 63], t0); // fine pan
         assert_eq!(wheel(&mut c, "/eos/wheel/fine/pan"), vec![-1.0]);
-        assert!(!c.osc_out.iter().any(|m| m.addr.starts_with("/eos/param/")), "never sets an absolute value");
+        assert!(
+            !c.osc_out.iter().any(|m| m.addr.starts_with("/eos/param/")),
+            "never sets an absolute value"
+        );
     }
 
     #[test]
@@ -1471,7 +2113,10 @@ mod tests {
         let mut c = core();
         c.enc_prev.clear();
         c.on_midi(&[0xB0, 18, 100], Instant::now());
-        assert!(c.osc_out.is_empty(), "stale knob position must not cause a jump");
+        assert!(
+            c.osc_out.is_empty(),
+            "stale knob position must not cause a jump"
+        );
         c.on_midi(&[0xB0, 18, 101], Instant::now());
         assert_eq!(wheel(&mut c, "/eos/wheel/coarse/pan"), vec![1.0]);
     }
@@ -1525,20 +2170,34 @@ mod tests {
         c.on_midi(&[0xB0, 3, 90], t0);
         c.on_midi(&[0x90, 54, 127], t0); // GO
         coalesce(&mut c);
-        assert_eq!(addrs(&mut c), vec!["/eos/fader/1/4", "/eos/fader/1/3", "/eos/key/go_0"]);
+        assert_eq!(
+            addrs(&mut c),
+            vec!["/eos/fader/1/4", "/eos/fader/1/3", "/eos/key/go_0"]
+        );
     }
 
     #[test]
     fn slow_motor_is_not_mistaken_for_a_hand() {
         let mut c = core();
         let t0 = Instant::now();
-        c.on_eos(EosEvent::FaderLevel { bank: 1, index: 9, level: 0.8 }, t0);
+        c.on_eos(
+            EosEvent::FaderLevel {
+                bank: 1,
+                index: 9,
+                level: 0.8,
+            },
+            t0,
+        );
         c.osc_out.clear();
         // Motor still creeping up a second later.
         for (ms, v) in [(800, 40), (900, 60), (1000, 80), (1100, 95)] {
             c.on_midi(&[0xB0, 9, v], t0 + Duration::from_millis(ms));
         }
-        assert!(c.osc_out.is_empty(), "motor travel leaked to Eos: {:?}", c.osc_out);
+        assert!(
+            c.osc_out.is_empty(),
+            "motor travel leaked to Eos: {:?}",
+            c.osc_out
+        );
         // Then a hand pulls it back down: that goes to Eos.
         c.on_midi(&[0xB0, 9, 70], t0 + Duration::from_millis(3000));
         assert_eq!(addrs(&mut c), vec!["/eos/fader/1/9"]);
@@ -1570,7 +2229,14 @@ mod tests {
         let mut c = core();
         let t0 = Instant::now();
         c.on_midi(&[0xB0, 105, 0], t0); // surface reports touch at all
-        c.on_eos(EosEvent::FaderLevel { bank: 1, index: 5, level: 0.5 }, t0);
+        c.on_eos(
+            EosEvent::FaderLevel {
+                bank: 1,
+                index: 5,
+                level: 0.5,
+            },
+            t0,
+        );
         c.osc_out.clear();
         c.on_midi(&[0xB0, 5, 20], t0 + Duration::from_secs(5)); // untouched: motor
         assert!(c.osc_out.is_empty());
@@ -1586,7 +2252,13 @@ mod tests {
         c.osc_out.clear();
         c.on_midi(&[0xB0, 12, 65], Instant::now());
         assert_eq!(wheel(&mut c, "/eos/active/wheel/coarse/4"), vec![1.0]);
-        assert_eq!(lock(&c.status).param_text.get("color/hue").map(String::as_str), Some("Red"));
+        assert_eq!(
+            lock(&c.status)
+                .param_text
+                .get("color/hue")
+                .map(String::as_str),
+            Some("Red")
+        );
         // With an LED in the selection too, hue goes to Hue.
         eos_wheel(&mut c, 7, "Hue  [10]");
         c.on_midi(&[0xB0, 12, 66], Instant::now());
@@ -1599,7 +2271,11 @@ mod tests {
         f.travel.insert("fader.9".into(), [10, 116]);
         assert_eq!(f.to_surface("fader.9", 0.0), 12);
         assert_eq!(f.to_surface("fader.9", 1.0), 114);
-        assert_eq!(f.to_surface("fader.1", 0.0), 0, "uncalibrated faders use the full range");
+        assert_eq!(
+            f.to_surface("fader.1", 0.0),
+            0,
+            "uncalibrated faders use the full range"
+        );
         assert_eq!(f.from_surface("fader.9", 10.0 / 127.0), 0.0);
     }
 
@@ -1618,7 +2294,10 @@ mod tests {
         lock(&c.status).learn = true;
         c.on_midi(&[0x90, 54, 127], Instant::now());
         assert!(c.osc_out.is_empty());
-        assert_eq!(lock(&c.status).last_control.as_ref().unwrap().0.control, "note.54");
+        assert_eq!(
+            lock(&c.status).last_control.as_ref().unwrap().0.control,
+            "note.54"
+        );
     }
 
     #[test]

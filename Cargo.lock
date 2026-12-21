@@ -1162,7 +1162,7 @@ dependencies = [
 
 [[package]]
 name = "eos-bridge"
-version = "2.8.0"
+version = "2.13.0"
 dependencies = [
  "anyhow",
  "chrono",

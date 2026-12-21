@@ -1,6 +1,6 @@
 [package]
 name = "eos-bridge"
-version = "2.8.0"
+version = "2.13.0"
 edition = "2021"
 description = "Bridge MIDI control surfaces (X-Touch Compact, Launchpad) to ETC Eos over OSC"
 license = "MIT"

@@ -1,10 +1,16 @@
-# Launchpad (MK2 / X / Mini MK3 / Pro MK3) -> ETC Eos: starter mapping.
+# Launchpad (MK2 / X / Mini MK3 / Pro MK3) -> ETC Eos: default mapping.
+# Same layout as the original Node.js Launchpad bridge.
 #
-# Controls: pad.<row>.<col> (row 1 = bottom), button.top.1..8, button.side.1..8 (top to bottom).
+# Controls: pad.<row>.<col> (row 1 = bottom), button.top.1..8 (left to right),
+# button.side.1..8 (top to bottom).
 # Colours: a palette number 0-127 or a name (red, green, amber, blue, white, ...).
+#
+# Virtual faders: each column is an Eos fader. `{ strip = N }` on a column of n pads
+# (listed bottom to top) makes the lowest pad set 0% and pad k set k/n (up to 100%).
+# Pads light `color` up to the fader's level, with `color_active` on the top one.
 
 format = 1
-name = "Launchpad - starter"
+name = "Launchpad - virtual faders"
 device = "launchpad-mk2"
 
 [fader_bank]
@@ -14,47 +20,142 @@ count = 10
 [behaviour]
 zero_eos_faders_on_exit = false
 
-# Bottom row: bump faders 1-8
+# Lock: sweep the top row right to left (8, 7, 6, 5) to lock or unlock the pads.
+# While locked the grid shows a padlock in this gradient. Edit in the app too.
+[lock]
+sequence = ["button.top.8", "button.top.7", "button.top.6", "button.top.5"]
+window_ms = 3000
+colors = ["#ff2a6d", "#7b2cff", "#05d9e8"]
+speed = 0.4
+# Follow the console's lock (Shift+Escape), and lock the console with the pads.
+follow_eos = true
+lock_eos = true
+
+# --- Virtual faders 1-8: grid columns, rows 2-8 ----------------------------
+# Change `color` / `color_active` here (or in the app) to recolour a fader.
+[[bind]]
+control = "pad.2..8.1"
+action = { strip = 1 }
+color = "blue"
+color_active = "red"
+
+[[bind]]
+control = "pad.2..8.2"
+action = { strip = 2 }
+color = "blue"
+color_active = "red"
+
+[[bind]]
+control = "pad.2..8.3"
+action = { strip = 3 }
+color = "blue"
+color_active = "red"
+
+[[bind]]
+control = "pad.2..8.4"
+action = { strip = 4 }
+color = "blue"
+color_active = "red"
+
+[[bind]]
+control = "pad.2..8.5"
+action = { strip = 5 }
+color = "blue"
+color_active = "red"
+
+[[bind]]
+control = "pad.2..8.6"
+action = { strip = 6 }
+color = "blue"
+color_active = "red"
+
+[[bind]]
+control = "pad.2..8.7"
+action = { strip = 7 }
+color = "blue"
+color_active = "red"
+
+[[bind]]
+control = "pad.2..8.8"
+action = { strip = 8 }
+color = "blue"
+color_active = "red"
+
+# --- Virtual fader 9: the right-hand column, above its bump ------------------
+[[bind]]
+control = "button.side.7..1"
+action = { strip = 9 }
+color = "blue"
+color_active = "red"
+
+# --- Bumps: the bottom row (faders 1-8) and bottom side button (fader 9) -----
 [[bind]]
 control = "pad.1.1..8"
 action = { bump = "1..8" }
 color = "amber"
 color_active = "white"
 
-# Row 2: subs 1-8 (press = fire)
 [[bind]]
-control = "pad.2.1..8"
-action = { sub = "1..8" }
-color = "blue"
+control = "button.side.8"
+action = { bump = 9 }
+color = "amber"
 color_active = "white"
 
-# Top row: macros 1-8
-[[bind]]
-control = "pad.8.1..8"
-action = { macro = "1..8" }
-color = "purple"
-color_active = "white"
-
-# Arrows: page the fader bank
+# --- Top row: playback and paging --------------------------------------------
 [[bind]]
 control = "button.top.1"
-action = "bank_up"
-color = "cyan"
-
-[[bind]]
-control = "button.top.2"
-action = "bank_down"
-color = "cyan"
-
-# Right-hand column: GO and STOP/BACK
-[[bind]]
-control = "button.side.1"
+label = "GO"
 action = "go"
 color = "green"
 color_active = "white"
 
 [[bind]]
-control = "button.side.2"
+control = "button.top.2"
+label = "STOP/BACK"
 action = "stop"
 color = "red"
+color_active = "white"
+
+[[bind]]
+control = "button.top.3"
+action = "bank_down"
+color = "orange"
+color_active = "white"
+
+[[bind]]
+control = "button.top.4"
+action = "bank_up"
+color = "amber"
+color_active = "white"
+
+# --- Top row: pad modes ------------------------------------------------------
+# Tap to swap the grid into a quick-select page; tap again to go back to faders.
+[[bind]]
+control = "button.top.5"
+label = "Colour palettes"
+action = { mode = "color_palettes" }
+color = "pink"
+color_active = "white"
+
+[[bind]]
+control = "button.top.6"
+label = "Focus palettes"
+action = { mode = "focus_palettes" }
+color = "light_blue"
+color_active = "white"
+
+[[bind]]
+control = "button.top.7"
+label = "Beam palettes"
+action = { mode = "beam_palettes" }
+color = "cyan"
+color_active = "white"
+
+# Hold to see every fader page; pages with something on them light amber,
+# the current page white. Tap a pad while holding to jump the faders there.
+[[bind]]
+control = "button.top.8"
+label = "Fader pages (hold)"
+action = { mode = "pages", hold = true }
+color = "purple"
 color_active = "white"
