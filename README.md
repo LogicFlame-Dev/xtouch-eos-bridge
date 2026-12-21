@@ -48,7 +48,9 @@ The bridge connects to Eos's built-in OSC TCP server on port 3032, and Eos sends
 
 UDP mode also works remotely. In that case Eos's OSC TX IP must be the bridge computer's IP (Setup shows it, with a Copy button), and UDP 8081 must be allowed through that computer's firewall.
 
-On Linux the MIDI ports are ALSA ports. To build from source you need `libasound2-dev` (Debian/Ubuntu) or `alsa-lib-devel` (Fedora).
+On Linux the MIDI ports are ALSA ports. To build from source you need `libasound2-dev`, `libgtk-3-dev`, `libayatana-appindicator3-dev` and `libxdo-dev` (Debian/Ubuntu; the last three are for the tray icon). To build without the tray icon, use `cargo build --release --no-default-features`.
+
+**Running in the background.** Closing the window hides it and the bridge keeps running. Use the tray icon (the menu bar on macOS) to show the window again, start or stop the bridge, lock the surface, or quit. To make closing the window quit instead, untick *Keep running in the background* under Setup > Startup.
 
 Command-line options:
 

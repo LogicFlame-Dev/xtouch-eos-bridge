@@ -1932,7 +1932,10 @@ mod tests {
         assert!(!lock(&c.status).locked);
         assert!(c.midi_out.contains(&vec![0x90, 83, palette::RED]));
         c.on_midi(&[0x90, 53, 127], t0 + Duration::from_secs(2));
-        assert_eq!(addrs(&mut c), vec!["/eos/key/console_lockout", "/eos/fader/1/3"]);
+        assert_eq!(
+            addrs(&mut c),
+            vec!["/eos/key/console_lockout", "/eos/fader/1/3"]
+        );
     }
 
     #[test]
