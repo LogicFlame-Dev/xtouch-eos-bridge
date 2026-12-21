@@ -16,6 +16,7 @@ mod midi;
 mod screen;
 mod settings;
 mod ui;
+mod update;
 
 use std::sync::{Arc, Mutex};
 use std::time::Duration;

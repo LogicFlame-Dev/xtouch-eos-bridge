@@ -478,13 +478,36 @@ impl Core {
         true
     }
 
+    /// A keypad shown by a button chord (Launchpad): the chord buttons light
+    /// in the keypad colour, and the other mode buttons go dark and do
+    /// nothing unless `[keypad] keep_modes` is on.
+    fn chord_keypad_showing(&self) -> bool {
+        self.pad_mode == "keypad" && !self.mapping.file.keypad.chord.is_empty()
+    }
+
+    /// A mode button that's switched off while the keypad shows.
+    pub(super) fn mode_button_hidden(&self, control: &str) -> bool {
+        let k = &self.mapping.file.keypad;
+        self.chord_keypad_showing() && !k.keep_modes && !k.chord.iter().any(|c| c == control)
+    }
+
     /// Mode buttons show `color` normally and `color_active` while their mode is on.
     pub(super) fn draw_mode_buttons(&mut self) {
+        let keypad = self.chord_keypad_showing();
+        let keypad_col = self.mapping.file.keypad.color_value();
         let buttons: Vec<(String, u8)> = self
             .mapping
             .bindings
             .iter()
             .filter_map(|b| match &b.action {
+                Action::Mode { .. }
+                    if keypad && self.mapping.file.keypad.chord.contains(&b.control) =>
+                {
+                    Some((b.control.clone(), keypad_col))
+                }
+                Action::Mode { .. } if self.mode_button_hidden(&b.control) => {
+                    Some((b.control.clone(), 0))
+                }
                 Action::Mode { mode, .. } => {
                     let on = *mode == self.pad_mode;
                     let v = if on {
@@ -542,13 +565,22 @@ impl Core {
     /// Eos messages the modes care about. Returns true if handled.
     pub(super) fn mode_eos(&mut self, ev: &EosEvent) -> bool {
         match ev {
-            EosEvent::FaderName { bank, name, .. } => {
+            EosEvent::FaderName { bank, index, name } => {
                 if *bank == SCAN_BANK {
                     if let Some(scan) = &mut self.scan {
                         scan.found |= !name.is_empty();
                     }
-                } else if *bank == self.bank() && !name.is_empty() && self.page > 0 {
-                    self.page_content.insert(self.page as u32, true);
+                } else if *bank == self.bank() {
+                    if !name.is_empty() && self.page > 0 {
+                        self.page_content.insert(self.page as u32, true);
+                    }
+                    // The Live view's scribble strips.
+                    if let Some(f) = lock(&self.status)
+                        .faders
+                        .get_mut(index.saturating_sub(1) as usize)
+                    {
+                        f.name = name.clone();
+                    }
                 }
                 true
             }

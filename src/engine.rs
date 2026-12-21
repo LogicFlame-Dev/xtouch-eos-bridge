@@ -84,6 +84,8 @@ pub struct FaderView {
     /// A non-motor fader that hasn't caught up with the Eos level yet.
     pub waiting_pickup: bool,
     pub touched: Option<Instant>,
+    /// What Eos has on it (its scribble strip), "" = nothing.
+    pub name: String,
 }
 
 #[derive(Debug, Default, Clone)]
@@ -860,6 +862,7 @@ impl Core {
         }
         match (action, kind) {
             (Action::Fader(n), Absolute(v)) => self.fader_move(i, *n, v, now),
+            (Action::Mode { .. }, Press | Release) if self.mode_button_hidden(control) => {}
             (Action::Mode { mode, hold }, Press) => self.mode_button(mode, *hold, true, now),
             (Action::Mode { mode, hold }, Release) => self.mode_button(mode, *hold, false, now),
             (Action::FaderStep { fader, step, steps }, Press) => {
@@ -2669,6 +2672,52 @@ mod tests {
         assert_eq!(c.pad_mode, "");
         c.on_midi(&[0x90, 54, 100], t0);
         assert_eq!(addrs(&mut c)[0], "/eos/fader/1/1");
+    }
+
+    #[test]
+    fn launchpad_keypad_lights_the_chord_and_darkens_other_modes() {
+        let mut c = launchpad();
+        let t0 = Instant::now();
+        c.startup();
+        let led = |c: &Core, cc: u8| {
+            c.midi_out
+                .iter()
+                .rev()
+                .find(|m| m.len() == 3 && m[0] == 0xB0 && m[1] == cc)
+                .map(|m| m[2])
+        };
+        assert_eq!(led(&c, 110), Some(palette::lookup("cyan").unwrap()));
+        c.midi_out.clear();
+        c.on_midi(&[0xB0, 108, 127], t0);
+        c.on_midi(&[0xB0, 109, 127], t0);
+        c.on_midi(&[0xB0, 109, 0], t0);
+        c.on_midi(&[0xB0, 108, 0], t0);
+        assert_eq!(c.pad_mode, "keypad");
+        let green = crate::mapping::KeypadCfg::DEFAULT_COLOR;
+        assert_eq!((led(&c, 108), led(&c, 109)), (Some(green), Some(green)));
+        assert_eq!((led(&c, 110), led(&c, 111)), (Some(0), Some(0)));
+        // Top 7 and 8 do nothing on the keypad...
+        c.on_midi(&[0xB0, 110, 127], t0);
+        c.on_midi(&[0xB0, 110, 0], t0);
+        c.on_midi(&[0xB0, 111, 127], t0);
+        c.on_midi(&[0xB0, 111, 0], t0);
+        assert_eq!(c.pad_mode, "keypad");
+        // ...but still lock the surface with the sweep (8, 7, 6, 5).
+        for cc in [111u8, 110, 109, 108] {
+            c.on_midi(&[0xB0, cc, 127], t0);
+            c.on_midi(&[0xB0, cc, 0], t0);
+        }
+        assert!(c.locked.is_some());
+        // A custom colour, and keep_modes leaves them working.
+        let mut c = launchpad();
+        c.mapping.file.keypad.color = Some(toml::Value::String("amber".into()));
+        c.mapping.file.keypad.keep_modes = true;
+        c.startup();
+        c.set_mode("keypad".into(), t0);
+        assert_eq!(led(&c, 108), palette::lookup("amber"));
+        assert_eq!(led(&c, 110), palette::lookup("cyan"));
+        c.on_midi(&[0xB0, 110, 127], t0);
+        assert_eq!(c.pad_mode, "bp");
     }
 
     #[test]

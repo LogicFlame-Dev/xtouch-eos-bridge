@@ -1,9 +1,10 @@
 # Test builds of Eos Bridge for Windows, macOS and Linux, on every push to main
 # or rust-rewrite (or by hand: Actions > Rust build > Run workflow).
 # Download them from the run's "Artifacts" section (needs a GitHub login).
-# This is the actual program, not an installer (that comes later) and not
-# code-signed yet: each download includes READ ME FIRST.txt, and the run's
-# summary page says the same. See also "Test builds" in the README.
+# Each build makes installers (Windows setup .exe, macOS .dmg, Linux .deb) and
+# plain program files, none of them code-signed yet: each download includes
+# READ ME FIRST.txt, and the run's summary page says the same. Installer
+# scripts are in installer/. See also "Test builds" in the README.
 name: Rust build
 
 on:
@@ -22,6 +23,19 @@ jobs:
       - run: cargo build --release
       - run: copy ci\TEST-BUILD.txt "target\release\READ ME FIRST.txt"
         shell: cmd
+      - name: Installer (Inno Setup)
+        shell: pwsh
+        run: |
+          $version = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"').Matches[0].Groups[1].Value
+          choco install innosetup -y --no-progress
+          $iscc = Get-ChildItem "C:\Program Files*\Inno Setup*\ISCC.exe" | Select-Object -First 1
+          & $iscc.FullName "/DAppVersion=$version" installer\windows\eos-bridge.iss
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - uses: actions/upload-artifact@v6
+        with:
+          name: EosBridge-windows-installer
+          path: dist/EosBridge-Setup-*.exe
+          retention-days: 30
       - uses: actions/upload-artifact@v6
         with:
           name: EosBridge-windows
@@ -50,7 +64,14 @@ jobs:
           chmod +x out/eos-bridge
           cp ci/TEST-BUILD.txt "out/READ ME FIRST.txt"
           # Zipped so the file stays runnable after download.
-          cd out && zip eos-bridge-macos.zip eos-bridge "READ ME FIRST.txt"
+          (cd out && zip eos-bridge-macos.zip eos-bridge "READ ME FIRST.txt")
+          version=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
+          bash installer/macos/make-dmg.sh out/eos-bridge "$version" dmg
+      - uses: actions/upload-artifact@v6
+        with:
+          name: EosBridge-macos-installer
+          path: dmg/*.dmg
+          retention-days: 30
       - uses: actions/upload-artifact@v6
         with:
           name: EosBridge-macos
@@ -75,6 +96,13 @@ jobs:
           chmod +x out/eos-bridge
           cp ci/TEST-BUILD.txt "out/READ ME FIRST.txt"
           tar -czf eos-bridge-linux.tar.gz -C out eos-bridge "READ ME FIRST.txt"
+          version=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
+          bash installer/linux/make-deb.sh target/release/eos-bridge "$version" deb
+      - uses: actions/upload-artifact@v6
+        with:
+          name: EosBridge-linux-installer
+          path: deb/*.deb
+          retention-days: 30
       - uses: actions/upload-artifact@v6
         with:
           name: EosBridge-linux
@@ -90,8 +118,8 @@ jobs:
           {
             echo "## Eos Bridge test build (${GITHUB_REF_NAME} @ ${GITHUB_SHA::7})"
             echo
-            echo "The downloads below (Artifacts) are the actual Eos Bridge program, not an installer."
-            echo "A proper installer will be made at a later date."
+            echo "The downloads below (Artifacts) are installers (*-installer) and the plain program."
+            echo "Not code-signed yet."
             echo
             echo '```'
             cat ci/TEST-BUILD.txt
@@ -120,10 +148,14 @@ jobs:
           (cd dl/EosBridge-windows && zip -r ../../release/eos-bridge-windows.zip .)
           cp dl/EosBridge-macos/eos-bridge-macos.zip release/
           cp dl/EosBridge-linux/eos-bridge-linux.tar.gz release/
+          cp dl/EosBridge-windows-installer/*.exe dl/EosBridge-macos-installer/*.dmg dl/EosBridge-linux-installer/*.deb release/
           {
-            echo "**Test build from the rust-rewrite branch.** This is the actual Eos Bridge program, not an installer: a proper installer will be made at a later date."
+            echo "**Test build from the rust-rewrite branch.** Not code-signed yet."
             echo
-            echo "Download the file for your computer below. Changes: see CHANGELOG.md."
+            echo "**Installers:** Windows \`EosBridge-Setup-….exe\`, macOS \`EosBridge-…-macos.dmg\` (Apple Silicon and Intel), Linux \`eos-bridge_…_amd64.deb\` (Debian / Ubuntu)."
+            echo "**Just the program (no install):** \`eos-bridge-windows.zip\`, \`eos-bridge-macos.zip\`, \`eos-bridge-linux.tar.gz\`."
+            echo
+            echo "Changes: see CHANGELOG.md."
             echo
             echo '```'
             cat ci/TEST-BUILD.txt
@@ -139,6 +171,9 @@ jobs:
           body_path: release-notes.md
           overwrite_files: true
           files: |
+            release/EosBridge-Setup-*.exe
+            release/EosBridge-*-macos.dmg
+            release/eos-bridge_*_amd64.deb
             release/eos-bridge-windows.zip
             release/eos-bridge-macos.zip
             release/eos-bridge-linux.tar.gz

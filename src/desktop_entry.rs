@@ -21,6 +21,10 @@ pub fn ensure_installed() {
     let Ok(exe) = std::env::current_exe() else {
         return;
     };
+    // Installed from the .deb: the system menu entry and icons are there.
+    if exe.starts_with("/usr/") {
+        return;
+    }
     if let Err(e) = install(base.data_dir(), &exe) {
         tracing::warn!("could not install the desktop icon: {e}");
     }

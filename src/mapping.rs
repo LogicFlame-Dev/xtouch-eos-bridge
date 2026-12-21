@@ -55,6 +55,13 @@ pub struct KeypadCfg {
     pub chord: Vec<String>,
     /// Which side of the grid the number pad sits on.
     pub side: KeypadSide,
+    /// Colour of the chord buttons while the keypad shows (palette number or
+    /// name). Unset = green.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub color: Option<toml::Value>,
+    /// Keep the other mode buttons (palettes, pages) lit and working while the
+    /// keypad shows. Off = they go dark and do nothing until it's hidden.
+    pub keep_modes: bool,
 }
 
 /// Keypad pads are written in the mapping with the number pad block (the
@@ -115,7 +122,21 @@ const NUMPAD_COLS: u8 = 6;
 
 impl KeypadCfg {
     fn is_default(&self) -> bool {
-        self.chord.is_empty() && self.side == KeypadSide::Left
+        self.chord.is_empty()
+            && self.side == KeypadSide::Left
+            && self.color.is_none()
+            && !self.keep_modes
+    }
+
+    /// Default colour of the chord buttons while the keypad shows.
+    pub const DEFAULT_COLOR: u8 = 17; // "green"
+
+    /// The chord buttons' colour while the keypad shows.
+    pub fn color_value(&self) -> u8 {
+        self.color
+            .as_ref()
+            .and_then(|c| parse_color(c).ok())
+            .unwrap_or(Self::DEFAULT_COLOR)
     }
 }
 
@@ -671,6 +692,9 @@ impl Mapping {
             if !device.knows(c) {
                 bail!("keypad.chord: unknown control {c:?}");
             }
+        }
+        if let Some(c) = &file.keypad.color {
+            parse_color(c).context("keypad.color")?;
         }
         for c in &file.lock.colors {
             if parse_hex(c).is_none() {

@@ -8,7 +8,7 @@
 
 Motor faders that follow the console, virtual faders on a Launchpad, palettes at your fingertips, and a surface lock that's linked to the desk.
 
-![Version](https://img.shields.io/badge/version-2.32.0-f5a623)
+![Version](https://img.shields.io/badge/version-2.35.1-f5a623)
 ![Platforms](https://img.shields.io/badge/platforms-Windows%20%7C%20macOS%20%7C%20Linux-3b82f6)
 ![Rust](https://img.shields.io/badge/built%20with-Rust-b7410e)
 
@@ -69,7 +69,7 @@ While locked, nothing on the surface does anything. Motor faders keep following 
 | Top 1 / 2 | GO / STOP-BACK |
 | Top 3 / 4 | Fader page down / up |
 | Top 5 / 6 / 7 | Colour / focus / beam palettes (tap to toggle) |
-| Top 5 + 6 together | Programming keypad on / off |
+| Top 5 + 6 together | Programming keypad on / off. While it shows, top 5 and 6 light green (pick the colour in Mapping options) and top 7 and 8 go dark |
 | Top 8 (hold) | Fader page overview, tap a pad to jump |
 
 </td></tr>
@@ -105,6 +105,7 @@ While locked, nothing on the surface does anything. Motor faders keep following 
 ## ✨ Features
 
 - **Motor faders that behave.** Faders follow changes made on the console, never fight your hand, and come up at the right level after a page or layer change. Faders without motors use pickup so nothing jumps.
+- **Scribble strips.** The Live view shows what Eos has on each fader (its label), like a console's fader names.
 - **GO flashes green** on the Launchpad and Fire while a cue is waiting to go.
 - **Bumps** flash a fader to full and put it back on release.
 - **Fixture control.** Pan/tilt, zoom, colour and beam on encoders, using whatever wheels Eos lists for the selection, so it works with any fixture. The X-Touch's layer B puts the selection's intensity and colour mix on the faders.
@@ -230,6 +231,8 @@ lock_eos = true                # locking here locks the console too
 [keypad]
 chord = ["button.top.5", "button.top.6"]   # press together to show / hide it
 side = "left"                  # Akai Fire: number pad on the "left" or "right"
+color = "green"                # chord buttons' light while the keypad shows
+keep_modes = false             # true = other mode buttons stay on with the keypad
 ```
 
 On the Akai Fire, `lights` (a top-level key, before any `[table]`) picks what the four lights beside the mute buttons show, top first: `eos`, `cue`, `selection`, `lock`, `keypad` or `off`.
@@ -258,15 +261,19 @@ Any control the app doesn't name can be used as `cc.N` or `note.N`. See `mapping
 
 ## 📦 Installing
 
-### Test builds
+### Installers
 
-Each push to `rust-rewrite` publishes a pre-release under **Releases**, tagged `v<version>-B`, with downloads for Windows, macOS and Linux. Every push (also to `main`) builds them too: open the **Rust build** run under **Actions** and download from **Artifacts** (needs a GitHub login, kept 30 days). They aren't installers or code-signed yet, so the first start needs a nudge:
+Download from **Releases** (each push to `rust-rewrite` publishes a pre-release tagged `v<version>-B`). Every push, also to `main`, builds them too: the **Rust build** run under **Actions** → **Artifacts** (needs a GitHub login, kept 30 days). They aren't code-signed yet, so the first start needs a nudge:
 
-| OS | Download | First start |
+| OS | Installer | First start |
 | --- | --- | --- |
-| **Windows** | `EosBridge-windows` → `eos-bridge.exe` | SmartScreen says "Windows protected your PC": **More info** → **Run anyway**. |
-| **macOS** (Apple Silicon and Intel) | `EosBridge-macos` → unzip `eos-bridge-macos.zip` | Right-click `eos-bridge` → **Open** → **Open**. If macOS still refuses: System Settings → Privacy & Security → **Open Anyway**. |
-| **Linux** | `EosBridge-linux` → `tar -xzf eos-bridge-linux.tar.gz` | `./eos-bridge`. It adds itself to the app menu. The tray icon needs `libayatana-appindicator3-1` (installed on most desktops). |
+| **Windows** | `EosBridge-Setup-<version>.exe`: installs for you (no admin), Start menu entry, optional desktop icon, uninstaller in Settings → Apps | SmartScreen says "Windows protected your PC": **More info** → **Run anyway**. |
+| **macOS** (Apple Silicon and Intel) | `EosBridge-<version>-macos.dmg`: drag **Eos Bridge** onto **Applications** | Right-click **Eos Bridge** → **Open** → **Open**. If macOS still refuses: System Settings → Privacy & Security → **Open Anyway**. |
+| **Linux** (Debian, Ubuntu, Mint…) | `eos-bridge_<version>_amd64.deb`: `sudo apt install ./eos-bridge_<version>_amd64.deb` | From the app menu. |
+
+**Updates:** the app checks Releases every few hours and shows a green **⬆ Update** pill in the top bar when a newer build is out (click it for the notes and the installer). Turn it off, or leave out test builds, under Setup → Startup and updates. The repository needs to be public for this.
+
+Just the program, no install: `eos-bridge-windows.zip`, `eos-bridge-macos.zip`, `eos-bridge-linux.tar.gz` (any Linux; it adds itself to the app menu, and the tray icon needs `libayatana-appindicator3-1`). The installer scripts are in `installer/`.
 
 ### From source
 
