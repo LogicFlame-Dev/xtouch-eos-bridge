@@ -1,5 +1,9 @@
-# Builds the Rust Eos Bridge for Windows, macOS and Linux on every push to main or rust-rewrite.
-# Download the results from the run's "Artifacts" section on GitHub.
+# Test builds of Eos Bridge for Windows, macOS and Linux, on every push to main
+# or rust-rewrite (or by hand: Actions > Rust build > Run workflow).
+# Download them from the run's "Artifacts" section (needs a GitHub login).
+# This is the actual program, not an installer (that comes later) and not
+# code-signed yet: each download includes READ ME FIRST.txt, and the run's
+# summary page says the same. See also "Test builds" in the README.
 name: Rust build
 
 on:
@@ -8,33 +12,88 @@ on:
   workflow_dispatch:
 
 jobs:
-  build:
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: windows-latest
-            artifact: eos-bridge-windows
-            file: eos-bridge.exe
-          - os: macos-latest
-            artifact: eos-bridge-macos-apple-silicon
-            file: eos-bridge
-          - os: macos-13
-            artifact: eos-bridge-macos-intel
-            file: eos-bridge
-          - os: ubuntu-latest
-            artifact: eos-bridge-linux
-            file: eos-bridge
-    runs-on: ${{ matrix.os }}
+  windows:
+    runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
-      - if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y libasound2-dev
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - run: cargo test
       - run: cargo build --release
+      - run: copy ci\TEST-BUILD.txt "target\release\READ ME FIRST.txt"
+        shell: cmd
       - uses: actions/upload-artifact@v4
         with:
-          name: ${{ matrix.artifact }}
-          path: target/release/${{ matrix.file }}
+          name: EosBridge-windows
+          path: |
+            target/release/eos-bridge.exe
+            target/release/READ ME FIRST.txt
+          retention-days: 30
+
+  macos:
+    # One download for both Apple Silicon and Intel Macs (a universal binary).
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test
+      - run: |
+          cargo build --release --target aarch64-apple-darwin
+          cargo build --release --target x86_64-apple-darwin
+          mkdir -p out
+          lipo -create -output out/eos-bridge \
+            target/aarch64-apple-darwin/release/eos-bridge \
+            target/x86_64-apple-darwin/release/eos-bridge
+          chmod +x out/eos-bridge
+          cp ci/TEST-BUILD.txt "out/READ ME FIRST.txt"
+          # Zipped so the file stays runnable after download.
+          cd out && zip eos-bridge-macos.zip eos-bridge "READ ME FIRST.txt"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: EosBridge-macos
+          path: out/eos-bridge-macos.zip
+          retention-days: 30
+
+  linux:
+    # Built on an older Ubuntu so it runs on more distributions.
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y libasound2-dev libgtk-3-dev libayatana-appindicator3-dev libxdo-dev
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test
+      - run: |
+          cargo build --release
+          mkdir -p out
+          cp target/release/eos-bridge out/
+          chmod +x out/eos-bridge
+          cp ci/TEST-BUILD.txt "out/READ ME FIRST.txt"
+          tar -czf eos-bridge-linux.tar.gz -C out eos-bridge "READ ME FIRST.txt"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: EosBridge-linux
+          path: eos-bridge-linux.tar.gz
+          retention-days: 30
+
+  # The run's summary page: what these downloads are.
+  summary:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          {
+            echo "## Eos Bridge test build (${GITHUB_REF_NAME} @ ${GITHUB_SHA::7})"
+            echo
+            echo "The downloads below (Artifacts) are the actual Eos Bridge program, not an installer."
+            echo "A proper installer will be made at a later date."
+            echo
+            echo '```'
+            cat ci/TEST-BUILD.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"

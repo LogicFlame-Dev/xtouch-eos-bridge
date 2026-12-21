@@ -9,6 +9,8 @@ use crate::mapping::Action;
 
 /// How long the Select dial flashes after it's pushed.
 const PUSH_FLASH: std::time::Duration = std::time::Duration::from_millis(300);
+/// Launchpad pads card beside a Fire: its 9 x 9 grid at full size plus margins.
+const PADS_CARD_W: f32 = 436.0;
 
 pub fn show(app: &mut App, ui: &mut Ui, st: &Status) {
     egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
@@ -33,10 +35,76 @@ pub fn show(app: &mut App, ui: &mut Ui, st: &Status) {
 
         // ---- Faders --------------------------------------------------------
         let mapping = app.mapping.clone();
-        widgets::card(ui, &format!("Faders · page {}", st.page), |ui| {
+        // The programming surface beside the main one, if it's running.
+        let prog_st = app
+            .prog_running()
+            .then(|| crate::engine::lock(&app.prog_status).clone());
+        let prog_name = app
+            .settings
+            .prog
+            .as_ref()
+            .and_then(|p| p.device())
+            .map(|d| d.name);
+        let faders_title = match (&prog_st, app.device()) {
+            (Some(_), Some(d)) => format!("Faders · page {} · {}", st.page, d.name),
+            _ => format!("Faders · page {}", st.page),
+        };
+        // Surface activity, beside the faders.
+        let activity = |ui: &mut Ui| {
+                // With two surfaces, whichever was touched last.
+                let prog_last = prog_st.as_ref().and_then(|p| p.last_control.clone());
+                let (last, last_map, from) = match (&st.last_control, prog_last) {
+                    (Some(a), Some(b)) if b.1 > a.1 => (Some(b), app.prog_mapping.clone(), prog_name),
+                    (None, Some(b)) => (Some(b), app.prog_mapping.clone(), prog_name),
+                    (a, _) => (a.clone(), mapping.clone(), prog_name.and(app.device().map(|d| d.name))),
+                };
+                match &last {
+                    Some((ev, _)) => {
+                        let action = last_map
+                            .as_ref()
+                            .and_then(|m| m.bindings.iter().find(|b| b.control == ev.control))
+                            .map(|b| b.label.clone().unwrap_or_else(|| b.action.describe()))
+                            .unwrap_or_else(|| "not mapped".into());
+                        if let Some(name) = from {
+                            ui.label(RichText::new(name).size(11.0).color(FAINT));
+                        }
+                        ui.label(RichText::new(&ev.control).size(22.0).monospace().color(ACCENT));
+                        ui.label(RichText::new(format!("{:?}  ->  {action}", ev.kind)).color(DIM));
+                    }
+                    None => {
+                        ui.label(RichText::new("Touch something on the surface").color(FAINT));
+                    }
+                }
+                ui.add_space(10.0);
+                let mut recent: Vec<(String, &std::time::Instant)> =
+                    st.activity.iter().map(|(c, t)| (c.clone(), t)).collect();
+                if let (Some(p), Some(name)) = (&prog_st, prog_name) {
+                    let short = name.rsplit(' ').next().unwrap_or(name);
+                    recent.extend(p.activity.iter().map(|(c, t)| (format!("{short} {c}"), t)));
+                }
+                recent.sort_by(|a, b| b.1.cmp(a.1));
+                ui.horizontal_wrapped(|ui| {
+                    for (c, at) in recent.into_iter().take(8) {
+                        widgets::activity_chip(ui, &c, *at);
+                    }
+                });
+        };
+        // Faders on the left; playback and surface activity beside them.
+        let gap = 14.0;
+        let n = st.faders.len().max(1) as f32;
+        // Room for every fader if it fits, leaving at least 300 px beside it.
+        let needed = n * 58.0 + (n - 1.0) * 10.0 + 34.0;
+        let avail = ui.available_width();
+        let left_w = needed.min(avail - gap - 280.0).max(320.0);
+        let right_w = (avail - left_w - gap).max(200.0);
+        ui.horizontal_top(|ui| {
+        ui.allocate_ui_with_layout(egui::vec2(left_w, 0.0), egui::Layout::top_down(egui::Align::Min), |ui| {
+        ui.set_width(left_w);
+        widgets::card(ui, &faders_title, |ui| {
+            ui.set_width(ui.available_width());
             egui::ScrollArea::horizontal().id_salt("faders").show(ui, |ui| {
                 ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 14.0;
+                    ui.spacing_mut().item_spacing.x = 10.0;
                     for (i, f) in st.faders.iter().enumerate() {
                         let n = i as u32 + 1;
                         let bound = mapping.as_ref().and_then(|m| {
@@ -57,6 +125,21 @@ pub fn show(app: &mut App, ui: &mut Ui, st: &Status) {
                 });
             });
         });
+        });
+        ui.add_space(gap);
+        ui.allocate_ui_with_layout(egui::vec2(right_w, 0.0), egui::Layout::top_down(egui::Align::Min), |ui| {
+            ui.set_width(right_w);
+            widgets::card(ui, "Playback", |ui| {
+                ui.set_width(ui.available_width());
+                playback(ui, st)
+            });
+            ui.add_space(gap);
+            widgets::card(ui, "Surface activity", |ui| {
+                ui.set_width(ui.available_width());
+                activity(ui)
+            });
+        });
+        });
         ui.add_space(14.0);
 
         let fire = app.device().is_some_and(|d| d.id == "akai-fire");
@@ -65,26 +148,41 @@ pub fn show(app: &mut App, ui: &mut Ui, st: &Status) {
         let mut clicked: Option<String> = None;
         // ---- The Akai Fire, laid out like the real thing ---------------------
         if fire {
+            let main = if prog_st.is_some() { " · main surface" } else { "" };
             let title = if st.pad_mode.is_empty() {
-                "Akai Fire".to_string()
+                format!("Akai Fire{main}")
             } else {
-                format!("Akai Fire · {}", crate::mapping::mode_name(&st.pad_mode))
+                format!("Akai Fire{main} · {}", crate::mapping::mode_name(&st.pad_mode))
             };
             widgets::card(ui, &title, |ui| {
-                clicked = fire_surface(ui, st, mapping.as_ref());
+                clicked = fire_surface(ui, st, mapping.as_ref(), 1.0);
             });
             ui.add_space(14.0);
         }
-        ui.columns(2, |cols| {
-            // ---- Pads (Launchpad) -------------------------------------------
-            if has_pads && !fire {
+        // ---- The programming surface beside the main one ---------------------
+        let mut prog_clicked: Option<String> = None;
+        let launchpad = has_pads && !fire;
+        let prog_info = app.settings.prog.as_ref().and_then(|p| p.device());
+        let prog_fire = prog_info.as_ref().is_some_and(|d| d.id == "akai-fire");
+        // A Launchpad main with a Fire keypad: put the two side by side, the
+        // Fire drawn compact so both fit.
+        let side_by_side = launchpad && prog_fire && prog_st.is_some();
+        if !side_by_side {
+            if let Some(pst) = &prog_st {
+                prog_clicked = prog_card(ui, app, pst, 1.0);
+                ui.add_space(14.0);
+            }
+        }
+        // ---- Pads (Launchpad) -----------------------------------------------
+        let pads_card = |ui: &mut Ui, clicked: &mut Option<String>| {
+                let main = if prog_st.is_some() { " · main surface" } else { "" };
                 let title = if st.pad_mode.is_empty() {
-                    "Pads".to_string()
+                    format!("Pads{main}")
                 } else {
-                    format!("Pads · {}", crate::mapping::mode_name(&st.pad_mode))
+                    format!("Pads{main} · {}", crate::mapping::mode_name(&st.pad_mode))
                 };
-                widgets::card(&mut cols[0], &title, |ui| {
-                    clicked = pad_grid(ui, st, mapping.as_ref(), grid);
+                widgets::card(ui, &title, |ui| {
+                    *clicked = pad_grid(ui, st, mapping.as_ref(), grid);
                     if st.pad_mode == "keypad" {
                         ui.add_space(10.0);
                         egui::Frame::new()
@@ -97,18 +195,42 @@ pub fn show(app: &mut App, ui: &mut Ui, st: &Status) {
                                 ui.label(RichText::new(text).monospace().size(13.0).color(if st.cmd_line.is_empty() { FAINT } else { TEXT }));
                             });
                     }
-                    if !st.screen.is_empty() {
+                    // Only surfaces with a screen (the Fire draws its own card).
+                    if !st.screen.is_empty() && app.device().is_some_and(|d| (d.build)().has_screen()) {
                         ui.add_space(10.0);
                         screen_preview(ui, &st.screen);
                     }
                 });
-                cols[0].add_space(14.0);
+        };
+        if side_by_side {
+            // The pads card just fits its grid; the Fire gets the rest.
+            ui.horizontal_top(|ui| {
+                ui.vertical(|ui| {
+                    ui.set_width(PADS_CARD_W);
+                    pads_card(ui, &mut clicked);
+                });
+                ui.add_space(8.0);
+                ui.vertical(|ui| {
+                    if let Some(pst) = &prog_st {
+                        let k = ((ui.available_width() - 32.0) / 900.0).clamp(0.62, 1.0);
+                        prog_clicked = prog_card(ui, app, pst, k.min(0.8));
+                    }
+                });
+            });
+            ui.add_space(14.0);
+        }
+        let launchpad = launchpad && !side_by_side;
+        ui.columns(if launchpad { 2 } else { 1 }, |cols| {
+            // ---- Pads (Launchpad) -------------------------------------------
+            if launchpad {
+                pads_card(&mut cols[0], &mut clicked);
             }
             // ---- Selection -------------------------------------------------
             let has_params = mapping.as_ref().is_some_and(|m| m.bindings.iter().any(|b| matches!(b.action, Action::Param { .. })));
             // A pad surface with no fixture controls has nothing to show here.
             if !has_pads || has_params {
-                widgets::card(&mut cols[0], "Selection", |ui| {
+                let sel_col = cols.len() - 1;
+                widgets::card(&mut cols[sel_col], "Selection", |ui| {
                     ui.horizontal(|ui| {
                         ui.label(RichText::new(st.selected.to_string()).size(40.0).strong().color(if st.selected > 0 { BLUE } else { FAINT }));
                         ui.vertical(|ui| {
@@ -150,40 +272,80 @@ pub fn show(app: &mut App, ui: &mut Ui, st: &Status) {
                 });
             }
 
-            // ---- Playback --------------------------------------------------
-            widgets::card(&mut cols[1], "Playback", |ui| playback(ui, st));
-            cols[1].add_space(14.0);
-
-            // ---- Activity --------------------------------------------------
-            widgets::card(&mut cols[1], "Surface activity", |ui| {
-                match &st.last_control {
-                    Some((ev, _)) => {
-                        let action = mapping
-                            .as_ref()
-                            .and_then(|m| m.bindings.iter().find(|b| b.control == ev.control))
-                            .map(|b| b.label.clone().unwrap_or_else(|| b.action.describe()))
-                            .unwrap_or_else(|| "not mapped".into());
-                        ui.label(RichText::new(&ev.control).size(22.0).monospace().color(ACCENT));
-                        ui.label(RichText::new(format!("{:?}  ->  {action}", ev.kind)).color(DIM));
-                    }
-                    None => {
-                        ui.label(RichText::new("Touch something on the surface").color(FAINT));
-                    }
-                }
-                ui.add_space(10.0);
-                let mut recent: Vec<_> = st.activity.iter().collect();
-                recent.sort_by(|a, b| b.1.cmp(a.1));
-                ui.horizontal_wrapped(|ui| {
-                    for (c, at) in recent.into_iter().take(18) {
-                        widgets::activity_chip(ui, c, *at);
-                    }
-                });
-            });
         });
         if let Some(control) = clicked {
             app.press_control(&control);
         }
+        if let Some(control) = prog_clicked {
+            app.press_prog_control(&control);
+        }
     });
+}
+
+/// The programming surface's card: a Fire drawn at scale `k`, or a pad grid.
+fn prog_card(ui: &mut Ui, app: &App, pst: &Status, k: f32) -> Option<String> {
+    let pmap = app.prog_mapping.clone();
+    let info = app.settings.prog.as_ref().and_then(|p| p.device());
+    let name = info.as_ref().map_or("Programming surface", |d| d.name);
+    let title = if pst.locked {
+        format!("{name} · programming keypad · locked")
+    } else {
+        format!("{name} · programming keypad")
+    };
+    let mut clicked = None;
+    // Its own id space: the same pads exist on the main surface too.
+    widgets::card(ui, &title, |ui| {
+        ui.push_id("prog_surface", |ui| {
+            if info.as_ref().is_some_and(|d| d.id == "akai-fire") {
+                clicked = fire_surface(ui, pst, pmap.as_ref(), k);
+            } else {
+                let g = info.as_ref().and_then(|d| d.grid).unwrap_or((8, 8));
+                ui.horizontal_top(|ui| {
+                    ui.vertical(|ui| {
+                        ui.set_max_width(420.0);
+                        clicked = pad_grid(ui, pst, pmap.as_ref(), g);
+                    });
+                    ui.add_space(14.0);
+                    ui.vertical(|ui| cmd_line_box(ui, pst));
+                });
+            }
+        });
+    });
+    clicked
+}
+
+/// The Eos command line, as the keypad builds it.
+fn cmd_line_box(ui: &mut Ui, st: &Status) {
+    egui::Frame::new()
+        .fill(egui::Color32::from_rgb(6, 8, 12))
+        .corner_radius(6.0)
+        .inner_margin(egui::Margin::symmetric(10, 8))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            let empty = st.cmd_line.is_empty();
+            let text = if empty {
+                "Command line"
+            } else {
+                st.cmd_line.as_str()
+            };
+            // One line; scrolls sideways when it's longer than the box, and
+            // keeps the end (what's being typed) in view.
+            egui::ScrollArea::horizontal()
+                .id_salt("cmd_line")
+                .stick_to_right(true)
+                .show(ui, |ui| {
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(text).monospace().size(13.0).color(if empty {
+                                FAINT
+                            } else {
+                                TEXT
+                            }),
+                        )
+                        .extend(),
+                    );
+                });
+        });
 }
 
 /// One of the Fire's buttons, lit as the surface shows it. Click to press.
@@ -227,12 +389,17 @@ fn hw_button(
         r.center(),
         egui::Align2::CENTER_CENTER,
         text,
-        egui::FontId::proportional(10.5),
+        egui::FontId::proportional((size.y * 0.4).clamp(7.5, 10.5)),
         ink,
     );
     let bound = mapping
-        .and_then(|m| m.bindings.iter().find(|b| b.control == control))
+        .and_then(|m| m.bindings.iter().find(|b| b.control == control && !b.shift))
         .map(|b| b.label.clone().unwrap_or_else(|| b.action.describe()));
+    // Buttons that change job on the attributes page.
+    let bound = match st.pad_labels.get(control) {
+        Some(l) if st.pad_mode == "attrs" => Some(l.clone()),
+        _ => bound,
+    };
     let tip = match bound {
         Some(b) => format!("{control}\n{b}"),
         None => format!("{control}\nnot mapped"),
@@ -294,8 +461,24 @@ fn hw_knob(
     push: Option<&str>,
     clicked: &mut Option<String>,
 ) {
-    let bind = mapping.and_then(|m| m.bindings.iter().find(|b| b.control == control));
+    let bind = mapping.and_then(|m| m.bindings.iter().find(|b| b.control == control && !b.shift));
+    let attr = (st.pad_mode == "attrs")
+        .then(|| st.pad_labels.get(control))
+        .flatten()
+        .and_then(|l| l.split_once('|'));
     let (job, value) = match bind.map(|b| &b.action) {
+        // Attributes page: the knob turns the Eos attribute shown on its pad.
+        _ if attr.is_some() => {
+            let (name, v) = attr.unwrap();
+            (
+                name.to_string(),
+                if v.is_empty() {
+                    "--".into()
+                } else {
+                    v.to_string()
+                },
+            )
+        }
         Some(Action::Param { path, .. }) => (
             param_style(path).0,
             st.param_text
@@ -361,7 +544,7 @@ fn hw_knob(
             let tip = match push {
                 Some(pc) => {
                     let pjob = mapping
-                        .and_then(|m| m.bindings.iter().find(|b| b.control == pc))
+                        .and_then(|m| m.bindings.iter().find(|b| b.control == pc && !b.shift))
                         .map_or("not mapped".to_string(), |b| {
                             b.label.clone().unwrap_or_else(|| b.action.describe())
                         });
@@ -374,8 +557,13 @@ fn hw_knob(
                     *clicked = Some(pc.to_string());
                 }
             }
-            ui.label(RichText::new(printed.to_uppercase()).size(9.5).color(FAINT));
-            ui.label(RichText::new(job).size(11.0).color(DIM));
+            let t = (radius / 22.0).clamp(0.75, 1.0);
+            ui.label(
+                RichText::new(printed.to_uppercase())
+                    .size(9.5 * t)
+                    .color(FAINT),
+            );
+            ui.label(RichText::new(job).size(11.0 * t).color(DIM));
         },
     );
 }
@@ -387,36 +575,55 @@ fn fire_surface(
     ui: &mut Ui,
     st: &Status,
     mapping: Option<&crate::mapping::Mapping>,
+    k: f32,
 ) -> Option<String> {
     let mut clicked = None;
-    let btn = egui::vec2(58.0, 26.0);
-    let small = egui::vec2(40.0, 26.0);
+    // The top (knobs, screen, buttons) stays on one row, scaled down to fit
+    // the card (using the row's full-size width from the last frame). Only
+    // when that would get too small (beside another surface on a narrow
+    // window) does it split onto two rows at scale `k`.
+    let top_id = ui.scope_id().with("fire_top_w");
+    let natural: Option<f32> = ui.data(|d| d.get_temp(top_id));
+    let fit = natural.map_or(1.0, |n| (ui.available_width() / n).min(1.0));
+    let compact = fit < 0.7 && k < 1.0;
+    let k = if compact { k } else { fit.max(0.6) };
+    let btn = egui::vec2(58.0, 26.0) * k;
+    let small = egui::vec2(40.0, 26.0) * k;
+    let gap = |x: f32| x * k;
     // ---- Top: modes, knobs, pattern, screen, browser, select, grid ---------
-    ui.with_layout(egui::Layout::left_to_right(egui::Align::Min), |ui| {
+    // Left half: modes, knobs, pattern.
+    let top_a = |ui: &mut Ui, clicked: &mut Option<String>| {
         ui.vertical(|ui| {
             // As the Fire lights them: Mixer = faders, User 1 = keypad,
             // User 2 = palettes / page overview. Channel isn't used.
             let lit = match st.pad_mode.as_str() {
                 "" => 1,
-                "keypad" => 2,
+                "keypad" | "attrs" => 2,
                 _ => 3,
             };
             for (i, name) in ["CHANNEL", "MIXER", "USER 1", "USER 2"].iter().enumerate() {
-                ui.horizontal(|ui| {
-                    let (r, _) = ui.allocate_exact_size(egui::vec2(8.0, 8.0), egui::Sense::hover());
-                    let c = if i == lit && !st.locked { RED } else { CARD_HI };
-                    ui.painter().circle_filled(r.center(), 3.5, c);
-                    ui.label(RichText::new(*name).size(9.5).color(if i == lit {
-                        TEXT
-                    } else {
-                        FAINT
-                    }));
-                });
+                // Painted directly: a nested row here stretches to the
+                // knobs' height.
+                let fs = 9.5 * k.max(0.8);
+                let (r, _) = ui.allocate_exact_size(
+                    egui::vec2(70.0 * k.max(0.8), fs + 4.0),
+                    egui::Sense::hover(),
+                );
+                let c = if i == lit && !st.locked { RED } else { CARD_HI };
+                ui.painter()
+                    .circle_filled(egui::pos2(r.left() + 4.0, r.center().y), 3.5, c);
+                ui.painter().text(
+                    egui::pos2(r.left() + 13.0, r.center().y),
+                    egui::Align2::LEFT_CENTER,
+                    *name,
+                    egui::FontId::proportional(fs),
+                    if i == lit { TEXT } else { FAINT },
+                );
             }
             ui.add_space(2.0);
-            hw_button(ui, st, mapping, "button.bank", "MODE", small, &mut clicked);
+            hw_button(ui, st, mapping, "button.bank", "MODE", small, clicked);
         });
-        ui.add_space(10.0);
+        ui.add_space(gap(10.0));
         for (i, printed) in ["Volume", "Pan", "Filter", "Resonance"].iter().enumerate() {
             hw_knob(
                 ui,
@@ -424,99 +631,88 @@ fn fire_surface(
                 mapping,
                 &format!("knob.{}", i + 1),
                 printed,
-                22.0,
+                22.0 * k,
                 None,
-                &mut clicked,
+                clicked,
             );
         }
-        ui.add_space(8.0);
+        ui.add_space(gap(8.0));
         ui.vertical(|ui| {
-            ui.label(RichText::new("PATTERN").size(9.5).color(FAINT));
-            hw_button(
-                ui,
-                st,
-                mapping,
-                "button.pattern_up",
-                "▲",
-                small,
-                &mut clicked,
-            );
-            hw_button(
-                ui,
-                st,
-                mapping,
-                "button.pattern_down",
-                "▼",
-                small,
-                &mut clicked,
-            );
+            ui.label(RichText::new("PATTERN").size(9.5 * k.max(0.8)).color(FAINT));
+            hw_button(ui, st, mapping, "button.pattern_up", "▲", small, clicked);
+            hw_button(ui, st, mapping, "button.pattern_down", "▼", small, clicked);
         });
-        ui.add_space(8.0);
+    };
+    // Right half: screen, browser, select, grid.
+    let top_b = |ui: &mut Ui, clicked: &mut Option<String>| {
         if st.screen.is_empty() {
-            let (r, _) = ui.allocate_exact_size(egui::vec2(268.0, 140.0), egui::Sense::hover());
+            let (r, _) = ui.allocate_exact_size(egui::vec2(268.0, 140.0) * k, egui::Sense::hover());
             ui.painter()
                 .rect_filled(r, 6.0, egui::Color32::from_rgb(6, 8, 12));
         } else {
             ui.scope(|ui| {
-                ui.set_max_width(268.0);
+                ui.set_max_width(268.0 * k);
                 screen_preview(ui, &st.screen);
             });
         }
-        ui.add_space(6.0);
+        ui.add_space(gap(6.0));
         ui.vertical(|ui| {
-            ui.add_space(14.0);
-            hw_button(
-                ui,
-                st,
-                mapping,
-                "button.browser",
-                "BROWSER",
-                btn,
-                &mut clicked,
-            );
+            ui.add_space(gap(14.0));
+            hw_button(ui, st, mapping, "button.browser", "BROWSER", btn, clicked);
         });
-        ui.add_space(6.0);
+        ui.add_space(gap(6.0));
         hw_knob(
             ui,
             st,
             mapping,
             "knob.select",
             "Select",
-            26.0,
+            26.0 * k,
             Some("button.select"),
-            &mut clicked,
+            clicked,
         );
-        ui.add_space(6.0);
+        ui.add_space(gap(6.0));
         ui.vertical(|ui| {
-            ui.label(RichText::new("GRID").size(9.5).color(FAINT));
+            ui.label(RichText::new("GRID").size(9.5 * k.max(0.8)).color(FAINT));
             ui.horizontal(|ui| {
-                hw_button(
-                    ui,
-                    st,
-                    mapping,
-                    "button.grid_left",
-                    "◀",
-                    small,
-                    &mut clicked,
-                );
-                hw_button(
-                    ui,
-                    st,
-                    mapping,
-                    "button.grid_right",
-                    "▶",
-                    small,
-                    &mut clicked,
-                );
+                hw_button(ui, st, mapping, "button.grid_left", "◀", small, clicked);
+                hw_button(ui, st, mapping, "button.grid_right", "▶", small, clicked);
             });
         });
-    });
-    ui.add_space(12.0);
+    };
+    if compact {
+        // Compact (beside another surface): two rows so it fits half the page.
+        let a = ui
+            .horizontal_top(|ui| top_a(ui, &mut clicked))
+            .response
+            .rect
+            .width();
+        ui.add_space(gap(8.0));
+        let b = ui
+            .horizontal_top(|ui| top_b(ui, &mut clicked))
+            .response
+            .rect
+            .width();
+        let natural = (a + b + gap(8.0) + ui.spacing().item_spacing.x) / k;
+        ui.data_mut(|d| d.insert_temp(top_id, natural));
+    } else {
+        let row = ui.horizontal_top(|ui| {
+            top_a(ui, &mut clicked);
+            ui.add_space(gap(8.0));
+            top_b(ui, &mut clicked);
+        });
+        // Remember how wide the row would be at full size.
+        let natural = row.response.rect.width() / k;
+        ui.data_mut(|d| d.insert_temp(top_id, natural));
+    }
+    ui.add_space(gap(12.0));
     // ---- Middle: mute / solo buttons beside the 4 x 16 pads ---------------
+    let mute_w = 52.0 * k;
+    let pads_w = ui.available_width() - mute_w - 8.0 * k.max(0.75) - 48.0;
+    let cell = ((pads_w - 15.0 * 4.0) / 16.0).clamp(18.0, 34.0);
     ui.horizontal(|ui| {
         ui.vertical(|ui| {
             ui.spacing_mut().item_spacing.y = 4.0;
-            let pad_h = 34.0;
             for i in 1..=4 {
                 hw_button(
                     ui,
@@ -524,7 +720,7 @@ fn fire_surface(
                     mapping,
                     &format!("button.solo.{i}"),
                     &format!("MUTE {i}"),
-                    egui::vec2(52.0, pad_h),
+                    egui::vec2(mute_w, cell),
                     &mut clicked,
                 );
             }
@@ -534,20 +730,20 @@ fn fire_surface(
         ui.vertical(|ui| {
             ui.spacing_mut().item_spacing.y = 4.0;
             for i in 0..4 {
-                status_light(ui, st, mapping, i, egui::vec2(8.0, 34.0));
+                status_light(ui, st, mapping, i, egui::vec2(8.0 * k.max(0.75), cell));
             }
         });
         ui.add_space(4.0);
         ui.vertical(|ui| {
-            ui.set_max_width((16.0f32 * 34.0 + 15.0 * 4.0).min(ui.available_width()));
+            ui.set_max_width(16.0 * cell + 15.0 * 4.0);
             if let Some(c) = pad_grid(ui, st, mapping, (4, 16)) {
                 clicked = Some(c);
             }
         });
     });
-    ui.add_space(12.0);
+    ui.add_space(gap(12.0));
     // ---- Bottom: modes, shift / alt, transport -----------------------------
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         for (c, t) in [
             ("button.step", "STEP"),
             ("button.note", "NOTE"),
@@ -556,11 +752,11 @@ fn fire_surface(
         ] {
             hw_button(ui, st, mapping, c, t, btn, &mut clicked);
         }
-        ui.add_space(14.0);
+        ui.add_space(gap(14.0));
         for (c, t) in [("button.shift", "SHIFT"), ("button.alt", "ALT")] {
             hw_button(ui, st, mapping, c, t, btn, &mut clicked);
         }
-        ui.add_space(14.0);
+        ui.add_space(gap(14.0));
         for (c, t) in [
             ("button.pattern", "PATTERN"),
             ("button.play", "▶ PLAY"),
@@ -571,25 +767,8 @@ fn fire_surface(
         }
     });
     if st.pad_mode == "keypad" {
-        ui.add_space(10.0);
-        egui::Frame::new()
-            .fill(egui::Color32::from_rgb(6, 8, 12))
-            .corner_radius(6.0)
-            .inner_margin(egui::Margin::symmetric(10, 8))
-            .show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                let empty = st.cmd_line.is_empty();
-                let text = if empty {
-                    "Command line"
-                } else {
-                    st.cmd_line.as_str()
-                };
-                ui.label(RichText::new(text).monospace().size(13.0).color(if empty {
-                    FAINT
-                } else {
-                    TEXT
-                }));
-            });
+        ui.add_space(gap(10.0));
+        cmd_line_box(ui, st);
     }
     clicked
 }
@@ -664,14 +843,17 @@ fn pad_grid(
     // While the programming keypad shows, pads are its keys.
     let keypad = st.pad_mode == "keypad";
     let label_of = |c: &str| {
+        if st.pad_mode == "attrs" && c.starts_with("pad.") {
+            return st.pad_labels.get(c).cloned();
+        }
         mapping
             .and_then(|m| {
                 if keypad && c.starts_with("pad.") {
                     m.keypad_binding(c, grid.1)
                 } else {
-                    m.bindings
-                        .iter()
-                        .find(|b| b.control == c && b.when != crate::mapping::Condition::Keypad)
+                    m.bindings.iter().find(|b| {
+                        b.control == c && b.when != crate::mapping::Condition::Keypad && !b.shift
+                    })
                 }
             })
             .map(|b| b.label.clone().unwrap_or_else(|| b.action.describe()))
@@ -727,8 +909,9 @@ fn pad_grid(
             if mapped.is_none() {
                 p.circle_filled(r.center(), 2.0, FAINT);
             }
-            if let (true, true, Some(text)) = (keypad, control.starts_with("pad."), &mapped) {
-                // Key names on the keypad, two short lines at most.
+            let named = keypad || st.pad_mode == "attrs";
+            if let (true, true, Some(text)) = (named, control.starts_with("pad."), &mapped) {
+                // Key, attribute and softkey names, two short lines at most.
                 let text = text.replacen(' ', "\n", 1);
                 let size = if text.chars().count() <= 2 {
                     cell * 0.42
@@ -855,41 +1038,82 @@ fn stopped(app: &mut App, ui: &mut Ui, st: &Status) {
                 .color(TEXT),
         );
         ui.add_space(4.0);
-        ui.label(RichText::new("Connect your surface to Eos with one click.").color(DIM));
+        let prog = app.settings.prog.clone();
+        let sub = if prog.is_some() {
+            "Connect your surfaces to Eos with one click."
+        } else {
+            "Connect your surface to Eos with one click."
+        };
+        ui.label(RichText::new(sub).color(DIM));
         ui.add_space(24.0);
 
         let ready = app.ready();
+        // (state, text): state 0 = fine, 1 = will run without it, 2 = missing.
+        // The bool marks a heading.
+        let mut rows: Vec<(u8, String, bool)> = Vec::new();
+        let mut prog_missing = false;
+        let port_ok = |p: &Option<String>| p.as_ref().is_some_and(|p| app.ports_in.contains(p));
         let device = app.device().map(|d| d.name.to_string());
-        let rows = [
-            (
-                device.is_some(),
-                format!("Surface: {}", device.unwrap_or_else(|| "not chosen".into())),
-            ),
-            (
+        if prog.is_some() {
+            rows.push((0, "Main surface".into(), true));
+        }
+        rows.push((
+            if device.is_some() { 0 } else { 2 },
+            format!("Surface: {}", device.unwrap_or_else(|| "not chosen".into())),
+            false,
+        ));
+        rows.push((
+            if port_ok(&app.settings.midi_in) { 0 } else { 2 },
+            format!(
+                "MIDI: {}",
                 app.settings
                     .midi_in
-                    .as_ref()
-                    .is_some_and(|p| app.ports_in.contains(p)),
+                    .clone()
+                    .unwrap_or_else(|| "not found".into())
+            ),
+            false,
+        ));
+        rows.push((
+            if app.mapping.is_some() { 0 } else { 2 },
+            format!("Mapping: {}", app.mapping_src.label()),
+            false,
+        ));
+        if let Some(p) = &prog {
+            rows.push((0, "Programming surface".into(), true));
+            let name = p.device().map(|d| d.name.to_string());
+            rows.push((
+                if name.is_some() { 0 } else { 1 },
+                format!("Surface: {}", name.unwrap_or_else(|| "not chosen".into())),
+                false,
+            ));
+            // The bridge runs without it (it's added on the next start).
+            prog_missing = !port_ok(&p.midi_in);
+            rows.push((
+                if port_ok(&p.midi_in) { 0 } else { 1 },
                 format!(
                     "MIDI: {}",
-                    app.settings
-                        .midi_in
-                        .clone()
-                        .unwrap_or_else(|| "not found".into())
+                    p.midi_in.clone().unwrap_or_else(|| "not found".into())
                 ),
+                false,
+            ));
+            let map = p
+                .mapping
+                .as_ref()
+                .and_then(|m| m.file_stem())
+                .map_or("Built-in default".to_string(), |m| {
+                    m.to_string_lossy().into_owned()
+                });
+            rows.push((0, format!("Mapping: {map}"), false));
+            rows.push((0, "Console".into(), true));
+        }
+        rows.push((
+            0,
+            format!(
+                "Eos: {}:{}",
+                app.settings.eos.host, app.settings.eos.send_port
             ),
-            (
-                true,
-                format!(
-                    "Eos: {}:{}",
-                    app.settings.eos.host, app.settings.eos.send_port
-                ),
-            ),
-            (
-                app.mapping.is_some(),
-                format!("Mapping: {}", app.mapping_src.label()),
-            ),
-        ];
+            false,
+        ));
         egui::Frame::new()
             .fill(CARD)
             .stroke(egui::Stroke::new(1.0, BORDER))
@@ -897,13 +1121,41 @@ fn stopped(app: &mut App, ui: &mut Ui, st: &Status) {
             .inner_margin(egui::Margin::same(20))
             .show(ui, |ui| {
                 ui.set_width(420.0);
-                for (ok, text) in rows {
+                ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
+                for (i, (state, text, heading)) in rows.into_iter().enumerate() {
+                    if heading {
+                        if i > 0 {
+                            ui.add_space(8.0);
+                        }
+                        ui.label(
+                            RichText::new(text.to_uppercase())
+                                .size(11.0)
+                                .strong()
+                                .color(DIM),
+                        );
+                        continue;
+                    }
                     ui.horizontal(|ui| {
-                        let (icon, col) = if ok { ("✔", GREEN) } else { ("✖", RED) };
+                        let (icon, col) = match state {
+                            0 => ("✔", GREEN),
+                            1 => ("⚠", ACCENT),
+                            _ => ("✖", RED),
+                        };
                         ui.label(RichText::new(icon).color(col).strong());
                         ui.label(RichText::new(text).color(TEXT));
                     });
                 }
+                if prog_missing {
+                    ui.add_space(6.0);
+                    ui.label(
+                        RichText::new(
+                            "The bridge starts without the programming surface. Plug it in and restart the bridge to add it.",
+                        )
+                        .size(12.0)
+                        .color(FAINT),
+                    );
+                }
+                });
             });
         ui.add_space(20.0);
         match ready {

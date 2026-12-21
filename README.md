@@ -8,7 +8,7 @@
 
 Motor faders that follow the console, virtual faders on a Launchpad, palettes at your fingertips, and a surface lock that's linked to the desk.
 
-![Version](https://img.shields.io/badge/version-2.27.1-f5a623)
+![Version](https://img.shields.io/badge/version-2.31.7-f5a623)
 ![Platforms](https://img.shields.io/badge/platforms-Windows%20%7C%20macOS%20%7C%20Linux-3b82f6)
 ![Rust](https://img.shields.io/badge/built%20with-Rust-b7410e)
 
@@ -38,6 +38,7 @@ Motor faders that follow the console, virtual faders on a Launchpad, palettes at
 | **Akai Fire** | **Shift → Alt → Shift → Alt** (within 3 s) |
 | **Eos console** | **Shift + Escape**. The surface follows, both ways. |
 | **App** | The 🔒 pill in the top bar, or the tray menu |
+| **Two surfaces** | Either surface's sequence locks and unlocks both |
 
 While locked, nothing on the surface does anything. Motor faders keep following Eos, and a fader that gets pushed goes back. Launchpad and Fire pads show a padlock in the lock gradient, and the Fire's screen shows LOCKED with the show name. Record your own sequence under **Mapping → Mapping options → Surface lock**.
 
@@ -88,7 +89,9 @@ While locked, nothing on the surface does anything. Motor faders keep following 
 | Step / Note / Drum | Colour / focus / beam palettes (tap to toggle) |
 | Perform (hold) | Fader page overview |
 | Rec / Pattern / Browser | Record / Update / Clear |
+| Shift + Clear (Browser or the keypad's Clear) | Clear everything: sneaks every channel with manual data back |
 | Bank (mode button) | Programming keypad on / off. Number pad on the left; switch sides in Mapping options |
+| Alt (in the keypad) | Attributes page: the selection's attributes from Eos (tap one to put it and the next three on the knobs, Pattern ▲▼ jump between groups like colour and gobo) and Eos's softkeys along the bottom (Grid ◀▶ or the corner pad = More SK). Alt again = keypad |
 | Mode lights | Mixer = faders, User 1 = programming keypad, User 2 = palettes or page overview |
 | Lights beside Mute 1–4 | Eos connection / cue waiting (flashes green) or fading (red) / channels selected / surface locked. Change them in Mapping options |
 | Solo 1–4 | Highlight / Rem Dim / Home / Sneak |
@@ -110,11 +113,12 @@ While locked, nothing on the surface does anything. Motor faders keep following 
 - **Akai Fire in the Live view.** The whole Fire is drawn as it sits on the desk, with every button, knob, light and the screen. Click anything to press it (click the Select dial to push it).
 - **Akai Fire status lights.** The four little lights beside the mute buttons show Eos connection, a cue waiting or fading, channels selected and the surface lock. Pick what each one shows in Mapping options.
 - **Programming keypad.** Turn the Launchpad or Fire grid into an old-style number pad with colour-coded Eos keys (Thru, @, Full, Out, Chan, Group, Cue, Record, Update, palettes and more). The command line shows in the app and on the Fire's screen. The layout lives in the mapping file (`when = "keypad"`), so you can change it.
+- **Two surfaces at once.** Add a Fire or Launchpad as a programming surface beside your main one (Setup > Programming surface). It stays on the keypad, leaves the faders to the main surface, and locks with it: the lock sequence on either surface locks both. With two pad surfaces, pick which one runs the faders.
 - **Quick-select pages.** Swap the Launchpad grid to colour, focus or beam palettes, presets, or an overview of every fader page.
 - **Surface lock**, linked to the console's own lock.
 - **Playback.** The current and next cue of the selected cue list, with progress.
 - **Show and user.** The top bar shows the Eos user the bridge acts as (click to switch). Eos doesn't share user labels over OSC, so give users names in Setup. The show name comes from Eos, without the save timestamp.
-- **Runs in the background.** Close the window and the bridge keeps going behind a tray icon.
+- **Runs in the background.** Close the window while the bridge is running and it keeps going behind a tray icon. When it's stopped, closing quits.
 - **Safe quit.** Motor faders go to zero; Eos faders are left alone unless you ask.
 - **Your mappings.** Change anything in the app, learn controls by touching them, and keep a mapping per show.
 
@@ -131,7 +135,7 @@ While locked, nothing on the surface does anything. Motor faders keep following 
 | Behringer X-Touch Compact | ✅ Tested |
 | Novation Launchpad MK2 | ✅ Tested |
 | Novation Launchpad X, Mini MK3, Pro MK3 | 🧪 Same mapping, not yet tested on hardware |
-| Akai Fire | 🧪 In testing on hardware (pads, screen, lights and keypad working) |
+| Akai Fire | ✅ Tested |
 
 ---
 
@@ -151,7 +155,7 @@ While locked, nothing on the surface does anything. Motor faders keep following 
 
 ### Running in the background
 
-Closing the window hides it and the bridge keeps running. Use the tray icon (menu bar on macOS) to show the window, start or stop the bridge, lock the surface, or quit. To make closing the window quit instead, untick *Keep running in the background* under **Setup → Startup**.
+While the bridge is running, closing the window hides it and the bridge keeps running. When the bridge is stopped, closing the window quits. Use the tray icon (menu bar on macOS) to show the window, start or stop the bridge, lock the surface, or quit. To make closing the window quit instead, untick *Keep the bridge running in the background* under **Setup → Startup**.
 
 ### Running on another computer
 
@@ -165,6 +169,7 @@ UDP also works remotely: Eos's OSC TX IP must be the bridge computer's IP (Setup
 eos-bridge                         open the app
 eos-bridge --demo                  preview with animated sample data (no hardware needed)
 eos-bridge --demo launchpad-mk2    the same, with a Launchpad (or akai-fire)
+eos-bridge --demo xtouch-compact+akai-fire   with a Fire as the programming surface
 eos-bridge --headless              run with saved settings and no window (Ctrl+C quits safely)
 eos-bridge --list-ports            list MIDI ports and supported surfaces
 eos-bridge --export-mapping xtouch-compact my-show.eosmap
@@ -252,6 +257,18 @@ Any control the app doesn't name can be used as `cc.N` or `note.N`. See `mapping
 ---
 
 ## 📦 Installing
+
+### Test builds
+
+Each push builds Windows, macOS and Linux versions on GitHub: open the latest **Rust build** run under **Actions** and download from **Artifacts** (you need to be signed in to GitHub). They aren't installers or code-signed yet, so the first start needs a nudge:
+
+| OS | Download | First start |
+| --- | --- | --- |
+| **Windows** | `EosBridge-windows` → `eos-bridge.exe` | SmartScreen says "Windows protected your PC": **More info** → **Run anyway**. |
+| **macOS** (Apple Silicon and Intel) | `EosBridge-macos` → unzip `eos-bridge-macos.zip` | Right-click `eos-bridge` → **Open** → **Open**. If macOS still refuses: System Settings → Privacy & Security → **Open Anyway**. |
+| **Linux** | `EosBridge-linux` → `tar -xzf eos-bridge-linux.tar.gz` | `./eos-bridge`. It adds itself to the app menu. The tray icon needs `libayatana-appindicator3-1` (installed on most desktops). |
+
+### From source
 
 | OS | How |
 | --- | --- |

@@ -3,6 +3,158 @@
 All notable changes to Eos Bridge. Versions follow [semantic versioning](https://semver.org).
 1.x was the original Node.js X-Touch bridge (last release 1.0.9, archived on the `Archive---NodeJs` branch).
 
+## 2.31.7 - 2026-12-21
+
+### Added
+- Test builds say what they are: each download has a `READ ME FIRST.txt`
+  (the actual program, not an installer, which comes later; how to get past
+  the unsigned-app warning), and the build's summary page on GitHub says the
+  same.
+
+## 2.31.6 - 2026-12-21
+
+### Changed
+- GitHub build (`ci/rust-build.yml`) makes test builds someone else can run:
+  Windows `.exe`, one macOS download for Apple Silicon and Intel (the retired
+  `macos-13` runner is gone), and Linux built on Ubuntu 22.04 with the tray
+  icon's packages installed (the Linux build failed without them). Kept for 30
+  days. README: "Test builds" explains downloading and first start.
+
+## 2.31.5 - 2026-12-21
+
+### Changed
+- Live view, Fire attributes page: the pads show the attribute and softkey
+  names, the knobs show which attribute each one turns and its value, and
+  Pattern / Grid say what they do there.
+
+## 2.31.4 - 2026-12-21
+
+### Added
+- Log: "Eos attributes: 1 Intens, 2 Pan, ..." and "Eos softkeys: 1 Fan, ..."
+  whenever the names Eos sends change (and once a few seconds after starting,
+  even if Eos sent none).
+
+### Fixed
+- With a programming surface, terminal log lines are no longer printed two or
+  three times (Connected to Eos, Console locked, the user list...).
+
+## 2.31.3 - 2026-12-21
+
+### Fixed
+- Live view: the Fire beside a Launchpad keeps its screen in line with the
+  knobs whenever there's room, scaling down to fit. It only splits onto two
+  rows when the window is too narrow for that.
+
+## 2.31.2 - 2026-12-21
+
+### Changed
+- "Ready when you are" lists the programming surface too: main surface,
+  programming surface and console, each with its device, MIDI port and
+  mapping. A programming surface that isn't plugged in shows a warning, not an
+  error, because the bridge starts without it.
+
+## 2.31.1 - 2026-12-21
+
+### Fixed
+- Live view: the full-size Fire keeps its screen, Browser, Select and Grid in
+  line with the knobs again. When the window is narrow the whole top row
+  shrinks to fit instead of wrapping onto a second line.
+
+## 2.31.0 - 2026-12-21
+
+### Added
+- Akai Fire attributes page: in the programming keypad, ALT flips the pads to
+  the selected lights' attributes, as Eos lists them on its encoders, coloured
+  by group (intensity yellow, position blue, colour magenta, gobo / effects
+  green, shutters orange, beam cyan). Tap one to put it and the next three on
+  the 4 knobs (shown white). Pattern up / down move the knobs to the previous /
+  next group. The bottom row shows Eos's softkeys (Fan and so on) from
+  `/eos/out/softkey/<n>`; tapping one presses it. Grid left / right or the
+  corner pad press More SK. ALT again goes back to the keypad.
+- Mappings: `{ mode = "attributes" }` action.
+
+## 2.30.1 - 2026-12-21
+
+### Changed
+- Live view, Launchpad beside a Fire: the pads card is only as wide as the
+  Launchpad grid, and the Fire gets the rest of the width.
+
+## 2.30.0 - 2026-12-21
+
+### Added
+- Akai Fire: SHIFT + Clear (BROWSER, or the Clear pad on the programming
+  keypad) wipes the programmer: `Select_Manual Sneak Enter` sends every channel
+  with manual data back to its cue or home values. Works with the Fire on its
+  own and as the programming surface.
+- Mappings: `shift = true` on a binding makes it work only while SHIFT is
+  held, replacing the control's usual job. Also a checkbox in the mapping
+  editor on surfaces with a SHIFT button.
+
+### Changed
+- Live view: with a Launchpad as the main surface and a Fire as the
+  programming surface, the Launchpad pads and a compact Fire sit side by side.
+  The command line under the Fire scrolls sideways and keeps the end in view
+  when it's longer than the box.
+
+## 2.29.0 - 2026-12-21
+
+### Changed
+- Live view: Playback and Surface activity sit beside the faders, and the
+  faders card is sized to fit every fader when there's room. Activity shows the
+  8 latest controls and wraps properly.
+- Akai Fire programming keypad: blank columns between the groups so it's less
+  cramped (number pad block | Chan Group Cue Sub | palettes, presets, macros |
+  Record ... Highlight). With the number pad on the right, the gap goes between
+  the other keys and the number pad.
+
+### Fixed
+- A Launchpad no longer shows a leftover Fire screen in the Live view after
+  switching surfaces; starting the bridge clears the previous surface's screen,
+  lights, pads and activity.
+
+## 2.28.2 - 2026-12-21
+
+### Changed
+- The close button only hides the window to the tray while the bridge is
+  running. When it's stopped, closing quits the app as normal.
+
+## 2.28.1 - 2026-12-21
+
+### Changed
+- Dashboard with two surfaces:
+  - The top bar shows both ("X-Touch Compact + Fire"), amber if the keypad
+    surface isn't connected; hover for details.
+  - The Live view names the main surface on its faders / pads card, and the
+    programming surface has its own card.
+  - Surface activity shows touches from both surfaces, and which one was last.
+  - The footer shows both mappings.
+- The programming surface drops the main surface's jobs from its mapping
+  (faders, fader pads, bumps, fader page), so those buttons stay dark on the
+  hardware and show as not mapped in the app.
+
+### Fixed
+- Two pad grids in the Live view no longer clash (egui widget id warnings).
+
+## 2.28.0 - 2026-12-21
+
+### Added
+- Programming surface: run an Akai Fire or Launchpad as a programming keypad
+  beside the main surface (an X-Touch, or another pad surface), on the same Eos
+  connection. Set it up under Setup > Programming surface.
+  - It always shows the keypad. Mode buttons can still call up palettes, then
+    it goes back to the keypad instead of faders.
+  - It leaves faders, bumps and the fader page to the main surface.
+  - GO, Stop, Record, the knobs and the rest of its buttons work as usual.
+  - Either surface's lock sequence locks both, and both follow the console lock.
+  - With two pad surfaces, "Make this the main surface" swaps which one runs
+    the faders.
+  - The Live view shows it in its own card; click its pads and buttons there.
+  - If it isn't plugged in, the main surface starts anyway and the log says why.
+- `--demo xtouch-compact+akai-fire` previews a main and programming surface.
+
+### Changed
+- README: the Akai Fire is now listed as tested.
+
 ## 2.27.1 - 2026-12-21
 
 ### Changed

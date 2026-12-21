@@ -144,6 +144,17 @@ impl Core {
         self.apply_lock(on, now);
     }
 
+    /// Follow another surface's lock (two surfaces lock together). Never
+    /// touches the console: the surface that locked has done that.
+    pub fn mirror_lock(&mut self, on: bool, now: Instant) {
+        self.apply_lock(on, now);
+    }
+
+    /// Whether the surface is locked.
+    pub fn is_locked(&self) -> bool {
+        self.locked.is_some()
+    }
+
     /// The console locked or unlocked itself (Shift+Escape, a macro...).
     pub(super) fn eos_lock_event(&mut self, on: bool, now: Instant) {
         self.eos_locked = Some(on);
@@ -202,6 +213,9 @@ impl Core {
             self.page_ring();
             self.refresh_rings();
             self.resync_motors(now);
+            if self.prog_only {
+                self.set_mode("keypad".into(), now);
+            }
         }
     }
 

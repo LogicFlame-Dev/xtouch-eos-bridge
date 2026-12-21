@@ -204,7 +204,7 @@ impl Device for Fire {
     fn encode_mode(&self, mode: &str) -> Vec<Vec<u8>> {
         let led = match mode {
             "" => 1,
-            "keypad" => 2,
+            "keypad" | "attrs" => 2,
             _ => 3,
         };
         vec![vec![0xB0, 0x1B, led]]

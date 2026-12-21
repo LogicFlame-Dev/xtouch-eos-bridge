@@ -36,7 +36,8 @@ struct Cli {
     #[arg(long, value_names = ["DEVICE", "FILE"], num_args = 2)]
     export_mapping: Option<Vec<String>>,
     /// Preview the app with animated sample data (no hardware or Eos needed).
-    /// Optionally name the surface, e.g. `--demo launchpad-mk2`.
+    /// Optionally name the surface, e.g. `--demo launchpad-mk2`, or two for a
+    /// programming surface too: `--demo xtouch-compact+akai-fire`.
     #[arg(long, value_name = "DEVICE", num_args = 0..=1, default_missing_value = "xtouch-compact")]
     demo: Option<String>,
     /// Log detail: error, warn, info, debug or trace.
@@ -114,12 +115,38 @@ fn headless() -> Result<()> {
     };
     let mapping = settings::load_mapping(&settings::resolve_source(&s, &device), &device)?;
     let status = Arc::new(Mutex::new(engine::Status::default()));
+    // The programming surface, if set up and plugged in.
+    let prog = s.prog.as_ref().and_then(|p| {
+        let info = p.device()?;
+        let (pin, pout) = (p.midi_in.clone()?, p.midi_out.clone()?);
+        if !ins.contains(&pin) || !outs.contains(&pout) || pin == midi_in {
+            eprintln!(
+                "Programming surface {} not found; running without it",
+                info.name
+            );
+            return None;
+        }
+        match p.load_mapping() {
+            Ok(mapping) => Some(engine::ProgConfig {
+                device: info.id,
+                midi_in: pin,
+                midi_out: pout,
+                mapping,
+                status: Arc::new(Mutex::new(engine::Status::default())),
+            }),
+            Err(e) => {
+                eprintln!("Programming surface mapping: {e:#}");
+                None
+            }
+        }
+    });
     let cfg = engine::BridgeConfig {
         device: device.id,
         midi_in,
         midi_out,
         eos: s.eos.clone(),
         mapping,
+        prog,
     };
     let handle = engine::start(cfg, status.clone(), Arc::new(|| {}));
     loop {
