@@ -1,24 +1,33 @@
 EOS BRIDGE - TEST BUILD
 =======================
 
-This is the actual Eos Bridge program, built straight from the code on
-GitHub. It is NOT an installer: there's nothing to install, just run it.
-A proper installer will be made at a later date.
+A test build of Eos Bridge, made straight from the code on GitHub.
+It isn't code-signed yet, so your computer will warn you the first time.
 
-It isn't code-signed yet, so your computer will warn you the first time:
+INSTALLERS (recommended)
 
-  Windows  Double-click eos-bridge.exe. If "Windows protected your PC"
-           appears, click "More info", then "Run anyway".
+  Windows  Run EosBridge-Setup-<version>.exe. If "Windows protected your PC"
+           appears, click "More info", then "Run anyway". It installs for
+           you (no admin needed) with a Start menu entry and an uninstaller
+           (Settings > Apps).
 
+  macOS    Open EosBridge-<version>-macos.dmg and drag Eos Bridge onto
+           Applications. The first time, right-click Eos Bridge > Open >
+           Open. If macOS still refuses: System Settings > Privacy &
+           Security > "Open Anyway". (Apple Silicon and Intel Macs.)
+
+  Linux    Debian / Ubuntu / Mint: sudo apt install ./eos-bridge_<version>_amd64.deb
+           It appears in your app menu.
+
+JUST THE PROGRAM (no install)
+
+  Windows  Double-click eos-bridge.exe (same SmartScreen warning as above).
   macOS    Unzip, then right-click eos-bridge > Open > Open.
-           (Works on Apple Silicon and Intel Macs.) If macOS still refuses:
-           System Settings > Privacy & Security > "Open Anyway".
-
   Linux    Run ./eos-bridge. It adds itself to your app menu. The tray icon
            needs libayatana-appindicator3-1 (already there on most desktops).
 
 Then pick your surface and Eos console in Setup and press START.
-Settings and mappings are kept in your user folder, so a newer test build
-picks them up.
+Settings and mappings are kept in your user folder, so a newer build picks
+them up.
 
 Questions or problems: tell Scott (LogicFlame).

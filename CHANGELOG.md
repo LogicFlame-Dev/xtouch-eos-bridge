@@ -3,6 +3,66 @@
 All notable changes to Eos Bridge. Versions follow [semantic versioning](https://semver.org).
 1.x was the original Node.js X-Touch bridge (last release 1.0.9, archived on the `Archive---NodeJs` branch).
 
+## 2.35.1 - 2026-12-21
+
+### Changed
+- Scribble strips: a name too long for its box rests for a moment, then
+  scrolls slowly round (each fader a little out of step with the next).
+
+## 2.35.0 - 2026-12-21
+
+### Added
+- Scribble strips in the Live view: each fader shows what Eos has on it
+  (the fader's label, e.g. "Cue 1/1" or a sub's name), updated on page
+  changes. Hover for the full name.
+- Launchpad programming keypad lights: while the keypad shows, the chord
+  buttons (top 5 and 6) light in their own colour (green by default,
+  `[keypad] color`, or Mapping options), and the other mode buttons (top 7
+  beam palettes, top 8 fader pages) go dark and do nothing until
+  the keypad is hidden. `[keypad] keep_modes = true` keeps them working.
+  The lock sweep (top 8-5) still works on the keypad.
+
+## 2.34.1 - 2026-12-21
+
+### Changed
+- The repository is now `LogicFlame-Dev/eos-bridge` (was `xtouch-eos-bridge`):
+  update check, About box, Windows installer and .deb homepage point there.
+
+## 2.34.0 - 2026-12-21
+
+### Added
+- Update notifications: the app checks the GitHub releases page in the
+  background (at start, then every 6 hours; 30 minutes after a failed try,
+  e.g. on an offline show network). When a newer build is out, a green
+  "⬆ Update" pill appears in the top bar with the release notes, a button for
+  this system's installer, the release page, and "Skip this version".
+- Setup > Startup and updates: turn the check off, include or leave out test
+  builds (pre-releases), "Check now" with the last result.
+- The repository is read from `repository` in Cargo.toml, so a renamed repo
+  only needs that line changed.
+
+### Changed
+- About lists the Akai Fire and shows the repository from Cargo.toml.
+
+## 2.33.0 - 2026-12-21
+
+### Added
+- Installers, built by the GitHub workflow and attached to each pre-release
+  (not code-signed yet):
+  - Windows: `EosBridge-Setup-<version>.exe` (Inno Setup). Installs for the
+    current user without admin (or for all users), Start menu entry,
+    optional desktop icon, uninstaller, offers to start the app.
+  - macOS: `EosBridge-<version>-macos.dmg` with `Eos Bridge.app` (Apple
+    Silicon and Intel, with its icon) to drag onto Applications.
+  - Linux: `eos-bridge_<version>_amd64.deb` for Debian, Ubuntu and friends,
+    with menu entry and icons.
+- Scripts in `installer/` (windows, macos, linux).
+
+### Changed
+- Linux: when installed from the .deb, the app no longer adds its own menu
+  entry in your home folder (the system one is there).
+- READ ME FIRST.txt and README cover the installers.
+
 ## 2.32.0 - 2026-12-21
 
 ### Added

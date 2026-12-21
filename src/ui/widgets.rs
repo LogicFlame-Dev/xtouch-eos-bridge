@@ -138,8 +138,11 @@ fn recent(t: Option<Instant>, ms: u128) -> f32 {
 
 /// One motorised-fader strip.
 pub fn fader_strip(ui: &mut Ui, number: usize, f: &FaderView, label: &str) {
-    let size = vec2(58.0, 270.0);
-    let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+    let size = vec2(58.0, 292.0);
+    let (rect, resp) = ui.allocate_exact_size(size, Sense::hover());
+    if !f.name.is_empty() {
+        resp.on_hover_text(format!("Fader {number}: {}", f.name));
+    }
     let p = ui.painter_at(rect.expand(6.0));
     let touched = recent(f.touched, 600);
     if touched > 0.0 || f.bumped {
@@ -154,10 +157,59 @@ pub fn fader_strip(ui: &mut Ui, number: usize, f: &FaderView, label: &str) {
         FontId::proportional(15.0),
         TEXT,
     );
+    // Scribble strip: what Eos has on the fader.
+    let strip = Rect::from_min_size(pos2(rect.left() - 2.0, rect.top() + 20.0), vec2(62.0, 20.0));
+    let named = !f.name.is_empty();
+    p.rect(
+        strip,
+        CornerRadius::same(4),
+        if named {
+            Color32::from_rgb(16, 30, 48)
+        } else {
+            TRACK
+        },
+        Stroke::new(
+            1.0,
+            if named {
+                BLUE.gamma_multiply(0.45)
+            } else {
+                BORDER
+            },
+        ),
+        StrokeKind::Inside,
+    );
+    let col = if named {
+        Color32::from_rgb(190, 222, 255)
+    } else {
+        FAINT
+    };
+    let text = if named { f.name.clone() } else { "-".into() };
+    let galley = ui
+        .painter()
+        .layout_no_wrap(text, FontId::proportional(11.0), col);
+    let inner = strip.shrink2(vec2(4.0, 0.0));
+    let (w, h) = (galley.size().x, galley.size().y);
+    let y = strip.center().y - h / 2.0;
+    if w <= inner.width() {
+        p.galley(pos2(strip.center().x - w / 2.0, y), galley, col);
+    } else {
+        // Too long for the box: rest at the start, then scroll slowly round.
+        let (speed, gap, pause) = (14.0, 24.0, 1.5);
+        let travel = (w + gap) / speed;
+        let t = (ui.input(|i| i.time) as f32 + number as f32 * 0.7) % (pause + travel);
+        let x = (t - pause).max(0.0) * speed;
+        let clip = ui.painter_at(inner);
+        let first = pos2(inner.left() - x, y);
+        clip.galley(first, galley.clone(), col);
+        clip.galley(first + vec2(w + gap, 0.0), galley, col);
+        ui.ctx()
+            .request_repaint_after(std::time::Duration::from_millis(33));
+    }
+
     let pct = format!("{:.0}", f.level * 100.0);
     let level_col = if f.bumped { ACCENT } else { DIM };
     p.text(
-        pos2(rect.center().x, rect.top() + 28.0),
+        pos2(rect.center().x, rect.top() + 52.0),
         Align2::CENTER_CENTER,
         pct,
         FontId::monospace(12.0),
@@ -166,7 +218,7 @@ pub fn fader_strip(ui: &mut Ui, number: usize, f: &FaderView, label: &str) {
 
     // Track
     let track = Rect::from_min_max(
-        pos2(rect.center().x - 9.0, rect.top() + 44.0),
+        pos2(rect.center().x - 9.0, rect.top() + 66.0),
         pos2(rect.center().x + 9.0, rect.bottom() - 30.0),
     );
     p.rect(

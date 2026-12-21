@@ -35,6 +35,13 @@ pub struct Settings {
     /// beside the main one.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub prog: Option<ProgSurface>,
+    /// Don't look for new builds on GitHub.
+    pub no_update_check: bool,
+    /// Only tell about full releases, not test builds (pre-releases).
+    pub stable_only: bool,
+    /// A version the user chose to skip ("2.34.0").
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub skip_update: Option<String>,
 }
 
 /// The programming surface: always shows the keypad, leaves faders to the

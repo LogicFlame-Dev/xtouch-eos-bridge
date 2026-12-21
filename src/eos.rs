@@ -57,12 +57,7 @@ pub enum EosEvent {
     /// A fader level pushed by Eos, normalised to 0..1.
     FaderLevel { bank: u32, index: u32, level: f32 },
     /// A fader's label (sent when a fader bank changes page). Empty = nothing on it.
-    FaderName {
-        bank: u32,
-        #[allow(dead_code)]
-        index: u32,
-        name: String,
-    },
+    FaderName { bank: u32, index: u32, name: String },
     /// How many palettes / presets of a kind (`cp`, `fp`, `bp`, `ip`, `preset`) exist.
     PaletteCount { kind: String, count: u32 },
     /// One palette / preset: its list position, number and label.

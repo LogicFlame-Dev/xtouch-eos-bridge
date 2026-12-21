@@ -81,6 +81,11 @@ pub struct App {
     pub scan: crate::discover::SharedScan,
     pub scanned_once: bool,
     pub manual_ip: bool,
+    pub updates: crate::update::Updates,
+    /// Set by "Check now", so the result gets a toast either way.
+    pub update_asked: bool,
+    /// Toasted about this version already.
+    update_told: Option<String>,
 }
 
 impl App {
@@ -127,6 +132,9 @@ impl App {
             scan: Default::default(),
             scanned_once: false,
             manual_ip: false,
+            updates: Default::default(),
+            update_asked: false,
+            update_told: None,
         };
         if let Some(device) = demo {
             app.start_demo(&device);
@@ -197,6 +205,14 @@ impl App {
     }
 
     fn start_demo(&mut self, device: &str) {
+        self.updates.pretend(crate::update::Release {
+            version: "9.9.9".into(),
+            tag: "v9.9.9-B".into(),
+            url: crate::update::releases_page(),
+            download: None,
+            prerelease: true,
+            notes: "Preview only: this is how a new build is announced.".into(),
+        });
         // `main+prog`, e.g. `xtouch-compact+akai-fire`: a programming surface too.
         let (device, prog) = device.split_once('+').unwrap_or((device, ""));
         if let Some(p) = crate::devices::find(prog) {
@@ -224,6 +240,21 @@ impl App {
         st.device_name = info.name.into();
         st.eos_target = "10.101.100.101:8082".into();
         st.faders = vec![Default::default(); 10];
+        let names = [
+            "Cue 1/1",
+            "House",
+            "Front Wash",
+            "",
+            "Movers Spot",
+            "Sub 5",
+            "Cyc RGB",
+            "",
+            "Haze",
+            "Worklights",
+        ];
+        for (f, n) in st.faders.iter_mut().zip(names) {
+            f.name = n.into();
+        }
         st.page = 2;
         for (i, t) in [
             "Starting demo mode",
@@ -733,6 +764,127 @@ impl App {
     }
 
     /// Settings changed since start that only take effect after a restart.
+    /// A newer build on GitHub that the user hasn't skipped.
+    pub fn update_available(&self) -> Option<crate::update::Release> {
+        match self.updates.state() {
+            crate::update::State::Available(r)
+                if !self.settings.no_update_check
+                    && self.settings.skip_update.as_deref() != Some(r.version.as_str()) =>
+            {
+                Some(r)
+            }
+            _ => None,
+        }
+    }
+
+    /// Looks for a new build: on start, every few hours, or now with `force`.
+    pub fn check_updates(&mut self, force: bool) {
+        if self.demo.is_some() || (self.settings.no_update_check && !force) {
+            return;
+        }
+        let repaint = self.repaint.clone();
+        self.updates
+            .tick(!self.settings.stable_only, force, move || repaint());
+        self.update_asked |= force;
+    }
+
+    fn poll_updates(&mut self) {
+        use crate::update::State;
+        self.check_updates(false);
+        let state = self.updates.state();
+        if state == State::Checking {
+            return;
+        }
+        if let Some(r) = self.update_available() {
+            if self.update_told.as_deref() != Some(r.version.as_str()) {
+                self.update_told = Some(r.version.clone());
+                self.update_asked = false;
+                self.toast(
+                    format!(
+                        "Eos Bridge {} is out: click the green pill at the top",
+                        r.version
+                    ),
+                    GREEN,
+                );
+            }
+        } else if std::mem::take(&mut self.update_asked) {
+            match state {
+                State::Failed(e) => self.toast(format!("Couldn't check for updates: {e}"), RED),
+                _ => self.toast("You're on the newest build", GREEN),
+            }
+        }
+    }
+
+    /// Green pill in the top bar while a new build is out; click for details.
+    fn update_pill(&mut self, ui: &mut egui::Ui, compact: bool) {
+        let Some(r) = self.update_available() else {
+            return;
+        };
+        let text = if compact {
+            format!("⬆ {}", r.version)
+        } else {
+            format!("⬆ Update {}", r.version)
+        };
+        let resp = widgets::pill(ui, GREEN, &text, "", true)
+            .interact(egui::Sense::click())
+            .on_hover_text(format!(
+                "Eos Bridge {} is out{} (you have {}). Click for details.",
+                r.version,
+                if r.prerelease { " as a test build" } else { "" },
+                env!("CARGO_PKG_VERSION")
+            ));
+        let mut skip = false;
+        egui::Popup::menu(&resp)
+            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+            .show(|ui| {
+                ui.set_max_width(360.0);
+                ui.label(
+                    RichText::new(format!("Eos Bridge {} is out", r.version))
+                        .size(15.0)
+                        .strong()
+                        .color(TEXT),
+                );
+                ui.label(
+                    RichText::new(format!(
+                        "You have {}.{}",
+                        env!("CARGO_PKG_VERSION"),
+                        if r.prerelease {
+                            " This one is a test build."
+                        } else {
+                            ""
+                        }
+                    ))
+                    .size(12.0)
+                    .color(DIM),
+                );
+                if !r.notes.is_empty() {
+                    ui.add_space(4.0);
+                    egui::ScrollArea::vertical()
+                        .max_height(160.0)
+                        .show(ui, |ui| {
+                            ui.label(RichText::new(&r.notes).size(12.0).color(DIM));
+                        });
+                }
+                ui.add_space(6.0);
+                if let Some(url) = &r.download {
+                    if ui.button("⬇  Download installer").clicked() {
+                        ui.ctx().open_url(egui::OpenUrl::new_tab(url));
+                    }
+                }
+                if ui.button("Open release page").clicked() {
+                    ui.ctx().open_url(egui::OpenUrl::new_tab(&r.url));
+                }
+                if ui.button("Skip this version").clicked() {
+                    skip = true;
+                    ui.close();
+                }
+            });
+        if skip {
+            self.settings.skip_update = Some(r.version);
+            self.save_settings();
+        }
+    }
+
     pub fn needs_restart(&self) -> bool {
         match &self.running_settings {
             Some(r) if self.is_running() => {
@@ -875,7 +1027,13 @@ impl App {
         // The bar doubles as the window's title bar: drag to move, double-click to maximise.
         window_frame::drag_area(ui);
         // Narrow windows drop the pills' detail text, then the selection pill.
-        let width = ui.available_width();
+        // An update pill takes room too.
+        let extra = if self.update_available().is_some() {
+            300.0
+        } else {
+            0.0
+        };
+        let width = ui.available_width() - extra;
         let (compact, tight) = (width < 1320.0, width < 1080.0);
         ui.horizontal(|ui| {
             ui.add_space(window_frame::LEFT_INSET);
@@ -1004,6 +1162,7 @@ impl App {
                     self.set_lock(!st.locked);
                 }
             }
+            self.update_pill(ui, compact);
 
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let close_tip = if self.tray.is_some() && !self.settings.quit_on_close && running {
@@ -1167,6 +1326,7 @@ impl eframe::App for App {
                 tray::TrayAction::Quit => self.quit(ctx),
             }
         }
+        self.poll_updates();
         if lock(&self.status).quit_requested {
             self.quit(ctx);
         }

@@ -105,7 +105,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
             });
 
             ui.add_space(14.0);
-            widgets::card(ui, "Startup", |ui| {
+            widgets::card(ui, "Startup and updates", |ui| {
                 ui.checkbox(
                     &mut app.settings.autostart,
                     "Start the bridge automatically when the app opens",
@@ -126,6 +126,8 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                             .color(FAINT),
                     );
                 }
+                ui.add_space(8.0);
+                update_settings(app, ui);
                 ui.add_space(4.0);
                 ui.label(
                     RichText::new(format!(
@@ -140,6 +142,59 @@ pub fn show(app: &mut App, ui: &mut Ui) {
     if app.settings != before {
         app.save_settings();
     }
+}
+
+/// New-build notifications from the GitHub releases page.
+fn update_settings(app: &mut App, ui: &mut Ui) {
+    use crate::update::State;
+    let mut check = !app.settings.no_update_check;
+    ui.checkbox(
+        &mut check,
+        "Tell me when a new build is out (checks GitHub every few hours)",
+    );
+    app.settings.no_update_check = !check;
+    let mut tests = !app.settings.stable_only;
+    ui.add_enabled_ui(check, |ui| {
+        ui.checkbox(&mut tests, "Include test builds (pre-releases)")
+    });
+    if tests == app.settings.stable_only {
+        app.settings.stable_only = !tests;
+        app.updates.reset();
+    }
+    ui.horizontal(|ui| {
+        let state = app.updates.state();
+        let busy = state == State::Checking;
+        if ui
+            .add_enabled(!busy, egui::Button::new("Check now"))
+            .clicked()
+        {
+            app.settings.skip_update = None;
+            app.check_updates(true);
+        }
+        let when = app.updates.checked_at.lock().unwrap().clone();
+        let (text, col) = match &state {
+            State::Checking => ("Checking…".to_string(), DIM),
+            State::Available(r) => (format!("{} is out", r.version), GREEN),
+            State::UpToDate => (
+                format!("Up to date (v{})", env!("CARGO_PKG_VERSION")),
+                FAINT,
+            ),
+            State::Failed(_) => ("Couldn't reach GitHub, will try again later".into(), ACCENT),
+            State::Idle => (format!("v{}", env!("CARGO_PKG_VERSION")), FAINT),
+        };
+        let when = match (&state, when) {
+            (State::Checking | State::Idle, _) | (_, None) => String::new(),
+            (_, Some(t)) => format!("  ·  checked {t}"),
+        };
+        ui.label(RichText::new(format!("{text}{when}")).size(12.0).color(col));
+        if let Some(v) = &app.settings.skip_update {
+            ui.label(
+                RichText::new(format!("(skipping {v})"))
+                    .size(12.0)
+                    .color(FAINT),
+            );
+        }
+    });
 }
 
 /// A second surface (Fire, Launchpad) that stays on the programming keypad

@@ -32,8 +32,11 @@ follow_eos = true
 lock_eos = true
 
 # Programming keypad: press top 5 and top 6 together to show or hide it.
+# While it shows, top 5 and 6 light in `color` and the other mode buttons
+# (top 7, 8) go dark and do nothing. `keep_modes = true` keeps them working.
 [keypad]
 chord = ["button.top.5", "button.top.6"]
+color = "green"
 
 # --- Virtual faders 1-8: grid columns, rows 2-8 ----------------------------
 # Change `color` / `color_active` here (or in the app) to recolour a fader.

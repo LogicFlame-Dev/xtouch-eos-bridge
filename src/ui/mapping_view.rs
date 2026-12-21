@@ -800,6 +800,35 @@ fn options(app: &mut App, ui: &mut Ui) {
                 });
                 ui.end_row();
             }
+            // Launchpad: the keypad toggled by a button chord.
+            if !m.file.keypad.chord.is_empty() {
+                ui.label(RichText::new("Programming keypad").color(DIM));
+                ui.vertical(|ui| {
+                    let chord = m
+                        .file
+                        .keypad
+                        .chord
+                        .iter()
+                        .map(|c| c.trim_start_matches("button.").replace('.', " "))
+                        .collect::<Vec<_>>()
+                        .join(" + ");
+                    ui.label(RichText::new(format!("Press {chord} together to show or hide it. While it shows:")).size(12.5).color(DIM));
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(format!("{chord} light")).color(DIM));
+                        let was = m.file.keypad.color_value();
+                        let mut c = Some(was);
+                        colour_picker(ui, "keypad_chord_colour", &mut c);
+                        let now = c.unwrap_or(0);
+                        if now != was {
+                            m.file.keypad.color = Some(toml::Value::Integer(now as i64));
+                        }
+                    });
+                    let mut off = !m.file.keypad.keep_modes;
+                    ui.checkbox(&mut off, "Turn the other mode buttons off (palettes, fader pages): dark and ignored until the keypad is hidden");
+                    m.file.keypad.keep_modes = !off;
+                });
+                ui.end_row();
+            }
             // Status lights (the Fire's lights beside the mute buttons).
             let lights = crate::devices::find(&m.file.device).map_or(0, |d| (d.build)().status_lights());
             if lights > 0 {
