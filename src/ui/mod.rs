@@ -207,6 +207,8 @@ impl App {
     fn start_demo(&mut self, device: &str) {
         // `main+prog`, e.g. `xtouch-compact+akai-fire`: a programming surface too.
         let (device, prog) = device.split_once('+').unwrap_or((device, ""));
+        // Only the surfaces named: not a programming surface from saved settings.
+        self.settings.prog = None;
         if let Some(p) = crate::devices::find(prog) {
             let port = Some(format!("{} (demo)", p.name));
             let ps = crate::settings::ProgSurface {
@@ -1046,7 +1048,7 @@ impl App {
             0.0
         };
         let width = ui.available_width() - extra;
-        let (compact, tight) = (width < 1320.0, width < 1080.0);
+        let (compact, tight) = (width < 1650.0, width < 1080.0);
         ui.horizontal(|ui| {
             ui.add_space(window_frame::LEFT_INSET);
             // Logo

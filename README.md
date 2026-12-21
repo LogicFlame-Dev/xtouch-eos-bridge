@@ -8,7 +8,7 @@
 
 Motor faders that follow the console, virtual faders on a Launchpad, palettes at your fingertips, and a surface lock that's linked to the desk.
 
-![Version](https://img.shields.io/badge/version-2.35.3-f5a623)
+![Version](https://img.shields.io/badge/version-2.35.4-f5a623)
 ![Platforms](https://img.shields.io/badge/platforms-Windows%20%7C%20macOS%20%7C%20Linux-3b82f6)
 ![Rust](https://img.shields.io/badge/built%20with-Rust-b7410e)
 
@@ -125,7 +125,7 @@ While locked, nothing on the surface does anything. Motor faders keep following 
 
 | Two surfaces, locked together | Mapping editor |
 | --- | --- |
-| <img src="docs/screenshots/launchpad-locked.png" alt="Launchpad and Akai Fire locked together" width="400"> | <img src="docs/screenshots/mapping.png" alt="Mapping editor" width="400"> |
+| <img src="docs/screenshots/launchpad-locked.png" alt="Launchpad and Akai Fire locked together" width="400"> | <img src="docs/screenshots/mapping.png" alt="Mapping editor (X-Touch Compact)" width="400"> |
 
 <img src="docs/screenshots/two-surfaces.png" alt="A Launchpad running the faders with an Akai Fire as the programming keypad" width="820">
 
