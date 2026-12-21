@@ -52,6 +52,8 @@ const EOS_PING_EVERY: Duration = Duration::from_secs(2);
 pub const EOS_ONLINE_WINDOW: Duration = Duration::from_secs(5);
 /// Half a GO-button flash.
 const GO_FLASH: Duration = Duration::from_millis(450);
+/// How often to look for unplugged / replugged surfaces.
+const MIDI_CHECK_EVERY: Duration = Duration::from_secs(1);
 /// Attribute and softkey names arrive one by one; log them once they settle.
 const NAMES_LOG_AFTER: Duration = Duration::from_millis(500);
 const LOG_LINES: usize = 400;
@@ -87,6 +89,9 @@ pub struct FaderView {
 #[derive(Debug, Default, Clone)]
 pub struct Status {
     pub running: bool,
+    /// The surface was unplugged (or its USB dropped); the bridge waits for it
+    /// and carries on by itself when it's back.
+    pub surface_lost: bool,
     /// Keep log lines out of the terminal: the programming surface's lines
     /// that matter are copied into the main log, which prints them once.
     pub quiet: bool,
@@ -558,6 +563,39 @@ impl Core {
         if self.device.has_screen() {
             self.screen_due = Some(Instant::now());
             self.screen_tick(Instant::now());
+        }
+    }
+
+    /// The surface was plugged in again: set it up and show everything it
+    /// showed before (lights, modes, screen, motors), as Eos has it now.
+    pub fn surface_back(&mut self, now: Instant) {
+        // Nothing is held on a surface that just came back.
+        self.down.clear();
+        self.held.clear();
+        self.touched.clear();
+        self.last_hand.clear();
+        self.midi_out.extend(self.device.init_messages());
+        self.midi_out
+            .extend(self.device.encode_mode(&self.pad_mode));
+        self.static_colours();
+        self.page_ring();
+        self.refresh_rings();
+        let levels: Vec<(u32, f32)> = self.levels.iter().map(|(k, v)| (*k, *v)).collect();
+        for (n, l) in levels {
+            self.motors(n, l);
+        }
+        if self.mode_active() {
+            self.draw_mode();
+        }
+        self.go_flash_due = Some(now);
+        self.lights_sent.clear();
+        self.lights_update(now);
+        if self.device.has_screen() {
+            self.screen_last.clear();
+            self.screen_due = Some(now);
+        }
+        if self.locked.is_some() {
+            self.lock_frame_due = Some(now);
         }
     }
 
@@ -1719,8 +1757,8 @@ async fn run(
     }
 
     let (midi_tx, mut midi_rx) = mpsc::unbounded_channel();
-    let _input = midi::open_input(&cfg.midi_in, midi_tx)?;
-    let mut output = midi::open_output(&cfg.midi_out)?;
+    let mut ports = midi::Ports::open(&cfg.midi_in, &cfg.midi_out, midi_tx)?;
+    lock(&status).surface_lost = false;
     let (eos, mut eos_rx) = EosClient::connect(&cfg.eos).await?;
     lock(&status).push_log(LogKind::Info, eos.describe().to_string());
 
@@ -1733,21 +1771,24 @@ async fn run(
 
     // The programming surface, if there is one. If it can't start, the main
     // surface carries on without it.
+    // If it isn't plugged in yet, it joins as soon as it is.
     let (prog_tx, mut prog_rx) = mpsc::unbounded_channel();
+    let mut prog_wait: Option<ProgConfig> = None;
     let mut prog: Option<Prog> = match cfg.prog {
-        Some(p) => match Prog::open(p, prog_tx, cfg.eos.user) {
+        Some(p) => match Prog::open(&p, prog_tx.clone(), cfg.eos.user) {
             Ok(p) => {
                 lock(&status).push_log(
                     LogKind::Info,
-                    format!("Programming surface: {} on {}", p.name, p.midi_in),
+                    format!("Programming surface: {} on {}", p.name, p.ports.midi_in),
                 );
                 Some(p)
             }
             Err(e) => {
                 lock(&status).push_log(
                     LogKind::Warn,
-                    format!("Programming surface not started: {e:#}"),
+                    format!("Programming surface not started yet ({e:#}); it joins once it's plugged in"),
                 );
+                prog_wait = Some(p);
                 None
             }
         },
@@ -1759,6 +1800,8 @@ async fn run(
     );
 
     let mut poll = tokio::time::interval(poll_every);
+    // Watch for surfaces being unplugged and plugged in again.
+    let mut midi_check = tokio::time::interval(MIDI_CHECK_EVERY);
     let mut ping = tokio::time::interval(EOS_PING_EVERY);
     let quit = quit_signal();
     tokio::pin!(quit);
@@ -1766,10 +1809,10 @@ async fn run(
     loop {
         if let Some(p) = prog.as_mut() {
             sync_locks(&mut core, &mut p.core, &mut locks);
-            flush(&mut p.core, &mut p.output, &eos, &status).await;
+            flush(&mut p.core, &mut p.ports, &eos, &status).await;
             p.forward_log(&status);
         }
-        flush(&mut core, &mut output, &eos, &status).await;
+        flush(&mut core, &mut ports, &eos, &status).await;
         repaint();
         let due = [
             core.next_due(),
@@ -1828,6 +1871,33 @@ async fn run(
                 }
             }
             _ = poll.tick() => core.poll(),
+            _ = midi_check.tick() => {
+                let now = Instant::now();
+                link_changed(&mut core, ports.check(), info.name, &status, now);
+                if let Some(p) = prog.as_mut() {
+                    link_changed(&mut p.core, p.ports.check(), p.name, &status, now);
+                } else if let Some(p) = &prog_wait {
+                    // The programming surface has been plugged in: start it.
+                    let present = midi::find_port(&midi::input_names(), &p.midi_in).is_some();
+                    if present {
+                        if let Ok(mut started) = Prog::open(p, prog_tx.clone(), core.eos_user) {
+                            lock(&status).push_log(
+                                LogKind::Info,
+                                format!("Programming surface {} connected", started.name),
+                            );
+                            // It catches up with what Eos is doing on the next update;
+                            // ask for the basics now.
+                            started.core.poll();
+                            locks.1 = started.core.is_locked();
+                            if core.is_locked() {
+                                started.core.mirror_lock(true, now);
+                            }
+                            prog = Some(started);
+                            prog_wait = None;
+                        }
+                    }
+                }
+            }
             _ = ping.tick() => core.ping(),
             _ = sleep_until_opt(due) => {
                 core.tick(Instant::now());
@@ -1845,11 +1915,11 @@ async fn run(
     lock(&status).push_log(LogKind::Info, "Shutting down safely...");
     if let Some(p) = prog.as_mut() {
         p.core.shutdown();
-        flush(&mut p.core, &mut p.output, &eos, &status).await;
+        flush(&mut p.core, &mut p.ports, &eos, &status).await;
         lock(&p.core.status).running = false;
     }
     core.shutdown();
-    flush(&mut core, &mut output, &eos, &status).await;
+    flush(&mut core, &mut ports, &eos, &status).await;
     // Give the last UDP packets and MIDI messages time to leave.
     tokio::time::sleep(Duration::from_millis(150)).await;
     Ok(())
@@ -1858,18 +1928,15 @@ async fn run(
 /// The programming surface's core and MIDI ports.
 struct Prog {
     core: Core,
-    output: midir::MidiOutputConnection,
-    _input: midir::MidiInputConnection<()>,
+    ports: midi::Ports,
     name: &'static str,
-    midi_in: String,
 }
 
 impl Prog {
-    fn open(cfg: ProgConfig, tx: mpsc::UnboundedSender<Vec<u8>>, user: u32) -> Result<Prog> {
+    fn open(cfg: &ProgConfig, tx: mpsc::UnboundedSender<Vec<u8>>, user: u32) -> Result<Prog> {
         let info = crate::devices::find(cfg.device)
             .ok_or_else(|| anyhow::anyhow!("unknown device {}", cfg.device))?;
-        let input = midi::open_input(&cfg.midi_in, tx)?;
-        let output = midi::open_output(&cfg.midi_out)?;
+        let ports = midi::Ports::open(&cfg.midi_in, &cfg.midi_out, tx)?;
         {
             let mut st = lock(&cfg.status);
             *st = Status::default();
@@ -1879,17 +1946,15 @@ impl Prog {
             st.eos_user = user;
             st.quiet = true;
         }
-        let mut core = Core::new((info.build)(), cfg.mapping, cfg.status.clone());
+        let mut core = Core::new((info.build)(), cfg.mapping.clone(), cfg.status.clone());
         core.prog_only = true;
         core.eos_user = user;
         core.startup();
         lock(&cfg.status).running = true;
         Ok(Prog {
             core,
-            output,
-            _input: input,
+            ports,
             name: info.name,
-            midi_in: cfg.midi_in,
         })
     }
 
@@ -1961,22 +2026,38 @@ fn is_fader_level(addr: &str) -> bool {
         .unwrap_or(false)
 }
 
-async fn flush(
-    core: &mut Core,
-    out: &mut midir::MidiOutputConnection,
-    eos: &EosClient,
-    status: &Shared,
-) {
+/// A surface went away or came back: say so, and set it up again once back.
+fn link_changed(core: &mut Core, link: midi::Link, name: &str, status: &Shared, now: Instant) {
+    match link {
+        midi::Link::Same => return,
+        midi::Link::Lost => {
+            lock(status).push_log(
+                LogKind::Warn,
+                format!("{name} disconnected: waiting for it to come back"),
+            );
+        }
+        midi::Link::Back => {
+            lock(status).push_log(LogKind::Info, format!("{name} reconnected"));
+            core.surface_back(now);
+        }
+    }
+    lock(&core.status).surface_lost = link == midi::Link::Lost;
+}
+
+async fn flush(core: &mut Core, out: &mut midi::Ports, eos: &EosClient, status: &Shared) {
     coalesce(core);
     let n = core.osc_out.len() as u64;
     for m in core.osc_out.drain(..) {
         eos.send_msg(m).await;
     }
+    // While the surface is unplugged there's nowhere to send; it's set up
+    // from scratch when it's back.
     for b in core.midi_out.drain(..) {
-        if let Err(e) = out.send(&b) {
-            lock(status).push_log(LogKind::Warn, format!("MIDI send failed: {e}"));
+        if !out.send(&b) {
+            break;
         }
     }
+    core.midi_out.clear();
     if n > 0 {
         lock(status).osc_tx += n;
     }
@@ -2838,6 +2919,39 @@ mod tests {
         assert_eq!(c.page, 1, "pattern / grid didn't move the fader page");
         tap(&mut c, "button.alt");
         assert_eq!(c.pad_mode, "keypad");
+    }
+
+    #[test]
+    fn a_replugged_surface_gets_everything_back() {
+        let now = Instant::now();
+        let mut c = fire();
+        c.prog_only = true;
+        c.startup();
+        c.tick(now + Duration::from_millis(100));
+        c.on_control(
+            ControlEvent {
+                control: "button.shift".into(),
+                kind: EventKind::Press,
+            },
+            now,
+        );
+        c.midi_out.clear();
+        c.surface_back(now);
+        let out = std::mem::take(&mut c.midi_out);
+        assert!(out.contains(&vec![0xB0, 0x1B, 2]), "mode light: keypad");
+        // Keypad pads are lit again (RGB SysEx), and the screen redraws.
+        assert!(out
+            .iter()
+            .any(|m| m.starts_with(&[0xF0, 0x47, 0x7F, 0x43, 0x65])));
+        c.tick(now + Duration::from_millis(200));
+        assert!(c
+            .midi_out
+            .iter()
+            .any(|m| m.starts_with(&[0xF0, 0x47, 0x7F, 0x43, 0x0E])));
+        assert!(
+            !c.down.contains("button.shift"),
+            "nothing held after replugging"
+        );
     }
 
     #[test]

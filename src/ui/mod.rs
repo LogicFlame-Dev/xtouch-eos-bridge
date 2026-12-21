@@ -667,12 +667,6 @@ impl App {
                 ),
             );
         };
-        if !self.ports_in.contains(&midi_in) || !self.ports_out.contains(&midi_out) {
-            return warn(
-                self,
-                format!("Programming surface {} isn't plugged in", info.name),
-            );
-        }
         if self.settings.midi_in.as_deref() == Some(midi_in.as_str()) {
             return warn(
                 self,
@@ -695,7 +689,8 @@ impl App {
 
     /// Whether a programming surface is running beside the main one.
     pub fn prog_running(&self) -> bool {
-        self.settings.prog.is_some() && lock(&self.prog_status).running
+        let st = lock(&self.prog_status);
+        self.settings.prog.is_some() && st.running && !st.surface_lost
     }
 
     /// Press and release a control on the programming surface from the screen.
@@ -928,6 +923,7 @@ impl App {
             let prog_up = self.prog_running();
             let (sc, stxt) = if running && st.running {
                 match (&prog, prog_up) {
+                    _ if st.surface_lost => (ACCENT, "Unplugged, waiting"),
                     (Some(_), false) => (ACCENT, "Keypad not connected"),
                     _ => (GREEN, "Connected"),
                 }
@@ -943,10 +939,12 @@ impl App {
             };
             let tip = match &prog {
                 Some(p) => format!(
-                    "Main surface: {dev}\nProgramming keypad: {} ({})",
+                    "Main surface: {dev}{}\nProgramming keypad: {} ({})",
+                    if st.surface_lost { " (unplugged, waiting for it)" } else { "" },
                     p.name,
-                    if prog_up { "connected" } else if running { "not connected, see Log" } else { "idle" }
+                    if prog_up { "connected" } else if running { "not connected: it joins once plugged in" } else { "idle" }
                 ),
+                None if st.surface_lost => format!("Surface: {dev}\nUnplugged: the bridge carries on once it's back"),
                 None => format!("Surface: {dev}"),
             };
             widgets::pill(ui, sc, &label, if compact || prog.is_some() { "" } else { stxt }, false)

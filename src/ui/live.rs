@@ -1086,7 +1086,7 @@ fn stopped(app: &mut App, ui: &mut Ui, st: &Status) {
                 format!("Surface: {}", name.unwrap_or_else(|| "not chosen".into())),
                 false,
             ));
-            // The bridge runs without it (it's added on the next start).
+            // The bridge runs without it; it joins in once it's plugged in.
             prog_missing = !port_ok(&p.midi_in);
             rows.push((
                 if port_ok(&p.midi_in) { 0 } else { 1 },
@@ -1149,7 +1149,7 @@ fn stopped(app: &mut App, ui: &mut Ui, st: &Status) {
                     ui.add_space(6.0);
                     ui.label(
                         RichText::new(
-                            "The bridge starts without the programming surface. Plug it in and restart the bridge to add it.",
+                            "The bridge starts without the programming surface; it joins in once it's plugged in.",
                         )
                         .size(12.0)
                         .color(FAINT),
