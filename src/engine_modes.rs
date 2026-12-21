@@ -4,7 +4,7 @@
 use std::time::{Duration, Instant};
 
 use super::{lock, Core, LogKind};
-use crate::devices::palette;
+use crate::devices::{palette, ControlEvent, EventKind};
 use crate::eos::{cmd, EosEvent};
 use crate::mapping::Action;
 
@@ -24,12 +24,26 @@ pub struct PageScan {
     pub found: bool,
 }
 
-/// Pad `pad.<row>.<col>` -> position in reading order (top-left = 0).
-pub fn pad_slot(control: &str) -> Option<u32> {
+/// Pad `pad.<row>.<col>` -> position in reading order (top-left = 0) on a
+/// grid of `rows` x `cols` (row 1 at the bottom).
+pub fn pad_slot_in(control: &str, (rows, cols): (u8, u8)) -> Option<u32> {
     let rest = control.strip_prefix("pad.")?;
     let (r, c) = rest.split_once('.')?;
     let (r, c): (u32, u32) = (r.parse().ok()?, c.parse().ok()?);
-    ((1..=8).contains(&r) && (1..=8).contains(&c)).then(|| (8 - r) * 8 + (c - 1))
+    let (rows, cols) = (rows as u32, cols as u32);
+    ((1..=rows).contains(&r) && (1..=cols).contains(&c)).then(|| (rows - r) * cols + (c - 1))
+}
+
+/// The same on the Launchpad's 8 x 8 grid.
+#[cfg(test)]
+pub fn pad_slot(control: &str) -> Option<u32> {
+    pad_slot_in(control, (8, 8))
+}
+
+/// The pad at a slot on a grid.
+pub fn slot_pad(slot: u32, (rows, cols): (u8, u8)) -> String {
+    let cols = cols as u32;
+    format!("pad.{}.{}", rows as u32 - slot / cols, slot % cols + 1)
 }
 
 /// A colour for a colour palette, guessed from its label.
@@ -71,16 +85,54 @@ fn kind_colour(kind: &str) -> u8 {
 }
 
 impl Core {
+    /// The keypad chord: once every button in `[keypad] chord` is held, toggle
+    /// the keypad. The chord's own buttons may have done their usual job on the
+    /// way (e.g. a palette mode), so the mode from before the chord started is
+    /// what decides whether the keypad goes on or off.
+    pub(super) fn keypad_chord(&mut self, ev: &ControlEvent, now: Instant) -> bool {
+        let chord = &self.mapping.file.keypad.chord;
+        if chord.len() < 2 || !chord.contains(&ev.control) {
+            return false;
+        }
+        match ev.kind {
+            EventKind::Press => {
+                if !chord.iter().any(|c| self.held.contains(c)) {
+                    self.chord_prev = Some(self.pad_mode.clone());
+                }
+                self.held.insert(ev.control.clone());
+                if chord.iter().all(|c| self.held.contains(c)) {
+                    let before = self.chord_prev.take().unwrap_or_default();
+                    let next = if before == "keypad" {
+                        String::new()
+                    } else {
+                        "keypad".into()
+                    };
+                    self.set_mode(next, now);
+                    self.draw_mode_buttons();
+                    return true;
+                }
+                false
+            }
+            EventKind::Release => {
+                self.held.remove(&ev.control);
+                // Releasing the rest of a finished chord does nothing else.
+                self.chord_prev.is_none() && chord.iter().any(|c| self.held.contains(c))
+            }
+            _ => false,
+        }
+    }
+
     pub(super) fn mode_active(&self) -> bool {
         !self.pad_mode.is_empty()
     }
 
     /// A pad pressed while a mode is showing. Returns true if the mode handled it.
     pub(super) fn mode_pad(&mut self, control: &str, press: bool, now: Instant) -> bool {
-        if !self.mode_active() {
-            return false;
+        if !self.mode_active() || self.pad_mode == "keypad" {
+            return false; // the keypad's pads are ordinary bindings
         }
-        let Some(slot) = pad_slot(control) else {
+        let grid = self.device.grid().unwrap_or((8, 8));
+        let Some(slot) = pad_slot_in(control, grid) else {
             return false;
         };
         if !press {
@@ -130,17 +182,21 @@ impl Core {
     }
 
     pub(super) fn set_mode(&mut self, mode: String, now: Instant) {
+        self.screen_dirty(now);
         if mode == self.pad_mode {
             return;
         }
         self.pad_mode = mode;
         lock(&self.status).pad_mode = self.pad_mode.clone();
+        self.midi_out
+            .extend(self.device.encode_mode(&self.pad_mode));
         match self.pad_mode.as_str() {
             "" => {
                 // Back to the virtual faders and their buttons.
                 self.static_colours();
                 return;
             }
+            "keypad" => {}
             "pages" => {
                 if self
                     .last_scan
@@ -160,10 +216,16 @@ impl Core {
     /// Paint the grid for the current mode, and the mode buttons.
     pub(super) fn draw_mode(&mut self) {
         let mut pads = Vec::with_capacity(64);
-        for slot in 0..64u32 {
-            let control = format!("pad.{}.{}", 8 - slot / 8, slot % 8 + 1);
+        let grid = self.device.grid().unwrap_or((8, 8));
+        for slot in 0..(grid.0 as u32 * grid.1 as u32).min(PAGES) {
+            let control = slot_pad(slot, grid);
             let colour = match self.pad_mode.as_str() {
                 "" => continue,
+                "keypad" => self
+                    .mapping
+                    .keypad_binding(&control, grid.1)
+                    .and_then(|b| b.color)
+                    .unwrap_or(0),
                 "pages" => {
                     let page = slot + 1;
                     if page as i32 == self.page {
@@ -301,6 +363,9 @@ impl Core {
             self.scan.as_ref().map(|s| s.due),
             self.lock_snap_due,
             self.lock_frame_due,
+            self.screen_due,
+            self.go_flash_due,
+            self.lights_due,
         ]
         .into_iter()
         .flatten()
@@ -318,6 +383,9 @@ mod tests {
         assert_eq!(pad_slot("pad.8.8"), Some(7));
         assert_eq!(pad_slot("pad.1.8"), Some(63));
         assert_eq!(pad_slot("button.top.1"), None);
+        assert_eq!(pad_slot_in("pad.4.16", (4, 16)), Some(15));
+        assert_eq!(pad_slot_in("pad.1.1", (4, 16)), Some(48));
+        assert_eq!(slot_pad(48, (4, 16)), "pad.1.1");
     }
 
     #[test]

@@ -27,6 +27,20 @@ pub struct Settings {
     pub autostart: bool,
     /// Closing the window quits, instead of leaving the bridge running in the tray.
     pub quit_on_close: bool,
+    /// Names for Eos users, by user number ("1" = "Scott M | LogicProductions").
+    /// Eos doesn't send user labels over OSC, so they're typed in here.
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub user_names: std::collections::BTreeMap<String, String>,
+}
+
+impl Settings {
+    /// The name typed in for an Eos user, if any.
+    pub fn user_name(&self, id: u32) -> Option<&str> {
+        self.user_names
+            .get(&id.to_string())
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty())
+    }
 }
 
 pub fn config_dir() -> PathBuf {

@@ -45,6 +45,7 @@ pub fn info(model: Model) -> DeviceInfo {
             port_avoid: &[],
             default_mapping: DEFAULT_MAPPING,
             build: || Box::new(build(Model::Mk2)),
+            grid: Some((8, 8)),
         },
         Model::X => DeviceInfo {
             id: "launchpad-x",
@@ -53,6 +54,7 @@ pub fn info(model: Model) -> DeviceInfo {
             port_avoid: &["daw"],
             default_mapping: DEFAULT_MAPPING,
             build: || Box::new(build(Model::X)),
+            grid: Some((8, 8)),
         },
         Model::MiniMk3 => DeviceInfo {
             id: "launchpad-mini-mk3",
@@ -61,6 +63,7 @@ pub fn info(model: Model) -> DeviceInfo {
             port_avoid: &["daw"],
             default_mapping: DEFAULT_MAPPING,
             build: || Box::new(build(Model::MiniMk3)),
+            grid: Some((8, 8)),
         },
         Model::ProMk3 => DeviceInfo {
             id: "launchpad-pro-mk3",
@@ -69,6 +72,7 @@ pub fn info(model: Model) -> DeviceInfo {
             port_avoid: &["daw", "din"],
             default_mapping: DEFAULT_MAPPING,
             build: || Box::new(build(Model::ProMk3)),
+            grid: Some((8, 8)),
         },
     }
 }
@@ -133,6 +137,7 @@ pub fn build(model: Model) -> TableDevice {
             }
         }
     }
+    d.grid = Some((8, 8));
     d.rgb = Some(match model {
         Model::Mk2 => super::RgbSysex::Mk2,
         other => super::RgbSysex::Mk3(other.sysex_id()),

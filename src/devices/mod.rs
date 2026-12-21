@@ -8,6 +8,7 @@
 //! [`TableDevice`]. A surface that needs special handling (for example the
 //! Akai Fire's OLED) can implement [`Device`] directly.
 
+pub mod akai_fire;
 pub mod launchpad;
 pub mod palette;
 pub mod xtouch_compact;
@@ -21,6 +22,8 @@ pub enum EventKind {
     Absolute(f32),
     /// Raw 0..127 value from an endless encoder; the engine works out the delta.
     Encoder(u8),
+    /// Relative encoder: signed ticks (+ clockwise).
+    Turn(i32),
     Press,
     Release,
 }
@@ -29,6 +32,17 @@ pub enum EventKind {
 pub struct ControlEvent {
     pub control: String,
     pub kind: EventKind,
+}
+
+/// What a two-colour status light is showing.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Light {
+    #[default]
+    Off,
+    DullRed,
+    DullGreen,
+    Red,
+    Green,
 }
 
 /// A value to show on the surface: a motor position, ring position or colour.
@@ -55,6 +69,31 @@ pub trait Device: Send {
     fn encode_rgb(&self, _leds: &[(String, [u8; 3])]) -> Vec<Vec<u8>> {
         vec![]
     }
+    /// Pad grid size (rows, columns), for surfaces with one. Pads are named
+    /// `pad.<row>.<col>`, row 1 at the bottom.
+    fn grid(&self) -> Option<(u8, u8)> {
+        None
+    }
+    /// True if the surface has a status screen (see `crate::screen`).
+    fn has_screen(&self) -> bool {
+        false
+    }
+    /// How many status lights the surface has (see `MappingFile::lights`).
+    fn status_lights(&self) -> usize {
+        0
+    }
+    /// Set status light `i` (0 = top).
+    fn encode_light(&self, _i: usize, _light: Light) -> Vec<Vec<u8>> {
+        vec![]
+    }
+    /// Show which pad mode is on, on surfaces with mode lights.
+    fn encode_mode(&self, _mode: &str) -> Vec<Vec<u8>> {
+        vec![]
+    }
+    /// Show a 128 x 64 one-bit picture (one byte per pixel) on the screen.
+    fn encode_screen(&self, _px: &[u8]) -> Vec<Vec<u8>> {
+        vec![]
+    }
 }
 
 /// How a surface takes RGB colours over SysEx.
@@ -76,6 +115,8 @@ pub struct DeviceInfo {
     pub port_avoid: &'static [&'static str],
     pub default_mapping: &'static str,
     pub build: fn() -> Box<dyn Device>,
+    /// Pad grid (rows, columns), if the surface has one.
+    pub grid: Option<(u8, u8)>,
 }
 
 pub fn registry() -> Vec<DeviceInfo> {
@@ -85,11 +126,12 @@ pub fn registry() -> Vec<DeviceInfo> {
         launchpad::info(launchpad::Model::X),
         launchpad::info(launchpad::Model::MiniMk3),
         launchpad::info(launchpad::Model::ProMk3),
+        akai_fire::info(),
     ]
 }
 
 /// Surfaces that are planned but not built yet; listed in the menu for visibility.
-pub const COMING_SOON: &[&str] = &["Akai Fire"];
+pub const COMING_SOON: &[&str] = &[];
 
 pub fn find(id: &str) -> Option<DeviceInfo> {
     registry()
@@ -115,6 +157,8 @@ pub enum CtlKind {
     },
     /// Endless encoder. It may have an LED ring that accepts a value.
     Encoder,
+    /// Endless encoder sending signed 7-bit steps (1-63 clockwise, 127-65 back).
+    Relative,
     Button,
 }
 
@@ -135,6 +179,7 @@ pub struct TableDevice {
     init: Vec<Vec<u8>>,
     shutdown: Vec<Vec<u8>>,
     pub rgb: Option<RgbSysex>,
+    pub grid: Option<(u8, u8)>,
 }
 
 impl TableDevice {
@@ -146,6 +191,7 @@ impl TableDevice {
             init: vec![],
             shutdown: vec![],
             rgb: None,
+            grid: None,
         }
     }
 
@@ -241,6 +287,7 @@ impl Device for TableDevice {
         let kind = match kind {
             CtlKind::Fader { .. } => EventKind::Absolute(d2 as f32 / 127.0),
             CtlKind::Encoder => EventKind::Encoder(d2),
+            CtlKind::Relative => EventKind::Turn(if d2 < 64 { d2 as i32 } else { d2 as i32 - 128 }),
             CtlKind::Button => {
                 if pressed {
                     EventKind::Press
@@ -279,6 +326,10 @@ impl Device for TableDevice {
 
     fn knows(&self, control: &str) -> bool {
         self.by_name.contains_key(control) || parse_generic(control).is_some()
+    }
+
+    fn grid(&self) -> Option<(u8, u8)> {
+        self.grid
     }
 
     fn encode_rgb(&self, leds: &[(String, [u8; 3])]) -> Vec<Vec<u8>> {

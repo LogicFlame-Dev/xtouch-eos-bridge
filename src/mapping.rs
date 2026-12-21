@@ -22,6 +22,10 @@ pub struct MappingFile {
     pub name: String,
     /// Device id from the registry, e.g. `xtouch-compact`.
     pub device: String,
+    /// What each status light shows (the Fire's four lights beside the mute
+    /// buttons), top first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub lights: Vec<StatusLight>,
     #[serde(default)]
     pub fader_bank: FaderBank,
     #[serde(default)]
@@ -36,8 +40,132 @@ pub struct MappingFile {
     /// Surface lock: a button sequence that locks out every control.
     #[serde(default, skip_serializing_if = "LockCfg::is_default")]
     pub lock: LockCfg,
+    /// Programming keypad: buttons that, held together, show or hide it.
+    #[serde(default, skip_serializing_if = "KeypadCfg::is_default")]
+    pub keypad: KeypadCfg,
     #[serde(default, rename = "bind")]
     pub binds: Vec<BindSpec>,
+}
+
+/// The programming keypad (pads bound with `when = "keypad"`). Besides any
+/// `{ mode = "keypad" }` button, pressing all of `chord` together toggles it.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct KeypadCfg {
+    pub chord: Vec<String>,
+    /// Which side of the grid the number pad sits on.
+    pub side: KeypadSide,
+}
+
+/// Keypad pads are written in the mapping with the number pad block (the
+/// first 6 columns: digits, + - Thru Enter, @ Full Out Level, +% -% Home Sneak)
+/// on the left. `right` moves that block to the right-hand edge and the other
+/// keys across to sit beside it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum KeypadSide {
+    #[default]
+    Left,
+    Right,
+}
+
+/// What a status light shows.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StatusLight {
+    #[default]
+    Off,
+    /// Green while Eos is talking to the bridge, red when it stops (dull red
+    /// before it has answered at all).
+    Eos,
+    /// Flashes green while a cue is waiting to go, red while one is fading.
+    Cue,
+    /// Green while channels are selected.
+    Selection,
+    /// Red while the surface is locked.
+    Lock,
+    /// Green while the programming keypad is showing.
+    Keypad,
+}
+
+impl StatusLight {
+    pub const ALL: [StatusLight; 6] = [
+        StatusLight::Off,
+        StatusLight::Eos,
+        StatusLight::Cue,
+        StatusLight::Selection,
+        StatusLight::Lock,
+        StatusLight::Keypad,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            StatusLight::Off => "Off",
+            StatusLight::Eos => "Eos connection",
+            StatusLight::Cue => "Cue pending / fading",
+            StatusLight::Selection => "Channels selected",
+            StatusLight::Lock => "Surface locked",
+            StatusLight::Keypad => "Keypad showing",
+        }
+    }
+}
+
+/// Columns of the number pad block that `side` moves.
+const NUMPAD_COLS: u8 = 6;
+
+impl KeypadCfg {
+    fn is_default(&self) -> bool {
+        self.chord.is_empty() && self.side == KeypadSide::Left
+    }
+}
+
+fn pad_rc(control: &str) -> Option<(u8, u8)> {
+    let mut it = control.strip_prefix("pad.")?.split('.');
+    let r = it.next()?.parse().ok()?;
+    let c = it.next()?.parse().ok()?;
+    it.next().is_none().then_some((r, c))
+}
+
+impl Mapping {
+    /// Widest column the keypad layout uses.
+    fn keypad_width(&self) -> u8 {
+        self.bindings
+            .iter()
+            .filter(|b| b.when == Condition::Keypad)
+            .filter_map(|b| pad_rc(&b.control))
+            .map(|(_, c)| c)
+            .max()
+            .unwrap_or(0)
+    }
+
+    /// The keypad binding's pad (as written in the file) that a physical pad
+    /// shows, on a grid `cols` wide. `None` for pads the keypad leaves dark.
+    pub fn keypad_logical(&self, physical: &str, cols: u8) -> Option<String> {
+        let (r, p) = pad_rc(physical)?;
+        let used = self.keypad_width();
+        if self.file.keypad.side == KeypadSide::Left || used <= NUMPAD_COLS || cols < used {
+            return Some(physical.to_string());
+        }
+        let c = if p > cols - NUMPAD_COLS {
+            p - (cols - NUMPAD_COLS)
+        } else {
+            let c = p + NUMPAD_COLS;
+            let c = c.checked_sub(cols - used)?;
+            if c <= NUMPAD_COLS || c > used {
+                return None;
+            }
+            c
+        };
+        Some(format!("pad.{r}.{c}"))
+    }
+
+    /// The keypad binding for a physical pad, if the keypad puts a key there.
+    pub fn keypad_binding(&self, physical: &str, cols: u8) -> Option<&Binding> {
+        let logical = self.keypad_logical(physical, cols)?;
+        self.bindings
+            .iter()
+            .find(|b| b.control == logical && b.when == Condition::Keypad)
+    }
 }
 
 /// MIDI steps a calibrated motor fader stays away from its measured ends.
@@ -423,6 +551,7 @@ impl Condition {
             Condition::Always => None,
             Condition::FixtureSelected => Some("fixture_selected"),
             Condition::NothingSelected => Some("nothing_selected"),
+            Condition::Keypad => Some("keypad"),
         }
     }
 }
@@ -432,6 +561,9 @@ pub enum Condition {
     Always,
     FixtureSelected,
     NothingSelected,
+    /// Only in the programming keypad mode; such a pad replaces the pad's
+    /// usual binding while the keypad is showing.
+    Keypad,
 }
 
 #[derive(Debug, Clone)]
@@ -502,6 +634,11 @@ impl Mapping {
                 bail!("lock.sequence: unknown control {c:?}");
             }
         }
+        for c in &file.keypad.chord {
+            if !device.knows(c) {
+                bail!("keypad.chord: unknown control {c:?}");
+            }
+        }
         for c in &file.lock.colors {
             if parse_hex(c).is_none() {
                 bail!("lock.colors: {c:?} is not a \"#rrggbb\" colour");
@@ -517,7 +654,10 @@ fn resolve_spec(spec: &BindSpec, device: &dyn Device) -> Result<Vec<Binding>> {
         None | Some("") | Some("always") => Condition::Always,
         Some("fixture_selected") => Condition::FixtureSelected,
         Some("nothing_selected") => Condition::NothingSelected,
-        Some(other) => bail!("unknown `when` {other:?} (use fixture_selected or nothing_selected)"),
+        Some("keypad") => Condition::Keypad,
+        Some(other) => {
+            bail!("unknown `when` {other:?} (use fixture_selected, nothing_selected or keypad)")
+        }
     };
     let color = spec.color.as_ref().map(parse_color).transpose()?;
     let color_active = spec.color_active.as_ref().map(parse_color).transpose()?;
@@ -603,6 +743,7 @@ fn pick_num(v: &toml::Value, k: usize, n: usize, field: &str) -> Result<u32> {
 pub fn mode_name(mode: &str) -> &'static str {
     match mode {
         "cp" => "colour palettes",
+        "keypad" => "programming",
         "fp" => "focus palettes",
         "bp" => "beam palettes",
         "ip" => "intensity palettes",
@@ -615,6 +756,7 @@ pub fn mode_name(mode: &str) -> &'static str {
 /// Name used for a mode in mapping files.
 fn mode_key(mode: &str) -> &'static str {
     match mode {
+        "keypad" => "keypad",
         "cp" => "color_palettes",
         "fp" => "focus_palettes",
         "bp" => "beam_palettes",
@@ -693,7 +835,8 @@ fn parse_action(v: &toml::Value, k: usize, n: usize) -> Result<Action> {
                 "intensity_palettes" | "ip" => "ip",
                 "presets" | "preset" => "preset",
                 "pages" | "fader_pages" => "pages",
-                other => bail!("unknown mode {other:?} (color_palettes, focus_palettes, beam_palettes, intensity_palettes, presets, pages)"),
+                "keypad" | "programming" | "numpad" => "keypad",
+                other => bail!("unknown mode {other:?} (color_palettes, focus_palettes, beam_palettes, intensity_palettes, presets, pages, keypad)"),
             };
             let hold = match t.get("hold") {
                 None => false,
@@ -772,6 +915,34 @@ fn parse_color(v: &toml::Value) -> Result<u8> {
 mod tests {
     use super::*;
     use crate::devices::{launchpad, xtouch_compact};
+
+    #[test]
+    fn keypad_number_pad_side() {
+        // Launchpad: left, as written.
+        let dev = launchpad::build(launchpad::Model::Mk2);
+        let file = Mapping::parse(include_str!("../mappings/launchpad.eosmap")).unwrap();
+        let m = Mapping::resolve(file, &dev).unwrap();
+        let label = |pad: &str| m.keypad_binding(pad, 8).and_then(|b| b.label.clone());
+        assert_eq!(label("pad.8.1").as_deref(), Some("7"));
+        // The Fire: left by default; on the right the first 6 columns
+        // (7 8 9 + @ +%) move to columns 11-16, Chan..Highlight sit in 4-10 and
+        // 1-3 are dark.
+        let dev = crate::devices::akai_fire::Fire::new();
+        let file = Mapping::parse(include_str!("../mappings/akai-fire.eosmap")).unwrap();
+        let mut m = Mapping::resolve(file, &dev).unwrap();
+        assert_eq!(m.file.keypad.side, KeypadSide::Left);
+        m.file.keypad.side = KeypadSide::Right;
+        let label =
+            |m: &Mapping, pad: &str| m.keypad_binding(pad, 16).and_then(|b| b.label.clone());
+        assert_eq!(label(&m, "pad.4.11").as_deref(), Some("7"));
+        assert_eq!(label(&m, "pad.1.14").as_deref(), Some("Enter"));
+        assert_eq!(label(&m, "pad.4.16").as_deref(), Some("+%"));
+        assert_eq!(label(&m, "pad.4.4").as_deref(), Some("Chan"));
+        assert_eq!(label(&m, "pad.4.10").as_deref(), Some("Highlight"));
+        assert!(label(&m, "pad.4.1").is_none(), "spare columns on the left");
+        m.file.keypad.side = KeypadSide::Left;
+        assert_eq!(label(&m, "pad.4.1").as_deref(), Some("7"));
+    }
 
     #[test]
     fn ranges() {

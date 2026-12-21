@@ -124,7 +124,7 @@ pub fn apply_learned(app: &mut App, target: LearnTarget, ev: ControlEvent) {
                         .unwrap_or(1);
                     Action::Fader(next)
                 }
-                EventKind::Encoder(_) => Action::Param {
+                EventKind::Encoder(_) | EventKind::Turn(_) => Action::Param {
                     path: "pan".into(),
                     step: 0.015,
                 },
@@ -476,6 +476,7 @@ fn editor(app: &mut App, ui: &mut Ui, is_launchpad: bool) {
                         Condition::Always => "Always",
                         Condition::FixtureSelected => "Only with fixtures selected",
                         Condition::NothingSelected => "Only with nothing selected",
+                        Condition::Keypad => "Programming keypad",
                     })
                     .show_ui(ui, |ui| {
                         ui.selectable_value(&mut b.when, Condition::Always, "Always");
@@ -489,6 +490,13 @@ fn editor(app: &mut App, ui: &mut Ui, is_launchpad: bool) {
                             Condition::NothingSelected,
                             "Only with nothing selected",
                         );
+                        if b.control.starts_with("pad.") {
+                            ui.selectable_value(
+                                &mut b.when,
+                                Condition::Keypad,
+                                "Programming keypad",
+                            );
+                        }
                     });
                 ui.end_row();
 
@@ -717,8 +725,14 @@ fn options(app: &mut App, ui: &mut Ui) {
     };
     let app_calibrating = calibrating_now;
     let before = format!(
-        "{:?}{:?}{:?}{:?}{:?}",
-        m.file.behaviour, m.file.fader_bank, m.file.feedback, m.file.travel, m.file.lock
+        "{:?}{:?}{:?}{:?}{:?}{:?}{:?}",
+        m.file.lights,
+        m.file.behaviour,
+        m.file.fader_bank,
+        m.file.feedback,
+        m.file.travel,
+        m.file.lock,
+        m.file.keypad
     );
     widgets::card(ui, "Mapping options", |ui| {
         ui.label(RichText::new("Select a control on the left to edit it.").color(FAINT));
@@ -767,11 +781,56 @@ fn options(app: &mut App, ui: &mut Ui) {
             ui.label(RichText::new("Surface lock").color(DIM));
             ui.vertical(|ui| lock_options(ui, &mut m.file.lock, recording, &mut record_clicked));
             ui.end_row();
+            // The Fire's wide grid can put the number pad on either side.
+            if m.file.device == "akai-fire" && m.bindings.iter().any(|b| b.when == crate::mapping::Condition::Keypad) {
+                use crate::mapping::KeypadSide;
+                ui.label(RichText::new("Programming keypad").color(DIM));
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("Number pad on the").color(DIM));
+                    ui.selectable_value(&mut m.file.keypad.side, KeypadSide::Left, "Left");
+                    ui.selectable_value(&mut m.file.keypad.side, KeypadSide::Right, "Right");
+                });
+                ui.end_row();
+            }
+            // Status lights (the Fire's lights beside the mute buttons).
+            let lights = crate::devices::find(&m.file.device).map_or(0, |d| (d.build)().status_lights());
+            if lights > 0 {
+                use crate::mapping::StatusLight;
+                ui.label(RichText::new("Status lights").color(DIM));
+                ui.vertical(|ui| {
+                    for i in 0..lights {
+                        let mut l = m.file.lights.get(i).copied().unwrap_or_default();
+                        let was = l;
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new(format!("Light {}", i + 1)).color(DIM));
+                            egui::ComboBox::from_id_salt(("status_light", i))
+                                .selected_text(l.name())
+                                .width(180.0)
+                                .show_ui(ui, |ui| {
+                                    for k in StatusLight::ALL {
+                                        ui.selectable_value(&mut l, k, k.name());
+                                    }
+                                });
+                        });
+                        if l != was {
+                            m.file.lights.resize(lights.max(m.file.lights.len()), StatusLight::Off);
+                            m.file.lights[i] = l;
+                        }
+                    }
+                });
+                ui.end_row();
+            }
         });
     });
     let after = format!(
-        "{:?}{:?}{:?}{:?}{:?}",
-        m.file.behaviour, m.file.fader_bank, m.file.feedback, m.file.travel, m.file.lock
+        "{:?}{:?}{:?}{:?}{:?}{:?}{:?}",
+        m.file.lights,
+        m.file.behaviour,
+        m.file.fader_bank,
+        m.file.feedback,
+        m.file.travel,
+        m.file.lock,
+        m.file.keypad
     );
     if before != after {
         app.mapping_dirty = true;

@@ -31,6 +31,10 @@ speed = 0.4
 follow_eos = true
 lock_eos = true
 
+# Programming keypad: press top 5 and top 6 together to show or hide it.
+[keypad]
+chord = ["button.top.5", "button.top.6"]
+
 # --- Virtual faders 1-8: grid columns, rows 2-8 ----------------------------
 # Change `color` / `color_active` here (or in the app) to recolour a fader.
 [[bind]]
@@ -106,8 +110,9 @@ color_active = "white"
 control = "button.top.1"
 label = "GO"
 action = "go"
-color = "green"
-color_active = "white"
+# Flashes between these while a cue is waiting to go.
+color = "dark_green"
+color_active = "green"
 
 [[bind]]
 control = "button.top.2"
@@ -158,4 +163,419 @@ control = "button.top.8"
 label = "Fader pages (hold)"
 action = { mode = "pages", hold = true }
 color = "purple"
+color_active = "white"
+
+# --- Programming keypad (press top 5 and 6 together) -----------------------
+# Top half: number pad (Clear, 0, . under 1 2 3), + - Thru Enter, @ Full Out
+# Level, +% -% Home Sneak, Chan Group Cue Sub, Record Update Delete Copy To.
+# Below: palettes and presets, Label Time Go To Cue Undo, Live Blind Last Next,
+# Highlight Rem Dim Select Last. Pads bound `when = "keypad"` only work, and
+# only light, while the keypad shows.
+
+[[bind]]
+control = "pad.8.1"
+label = "7"
+when = "keypad"
+action = { key = "7" }
+color = "white"
+color_active = "white"
+
+[[bind]]
+control = "pad.8.2"
+label = "8"
+when = "keypad"
+action = { key = "8" }
+color = "white"
+color_active = "white"
+
+[[bind]]
+control = "pad.8.3"
+label = "9"
+when = "keypad"
+action = { key = "9" }
+color = "white"
+color_active = "white"
+
+[[bind]]
+control = "pad.8.4"
+label = "+"
+when = "keypad"
+action = { key = "+" }
+color = "light_blue"
+color_active = "white"
+
+[[bind]]
+control = "pad.8.5"
+label = "@"
+when = "keypad"
+action = { key = "@" }
+color = "light_blue"
+color_active = "white"
+
+[[bind]]
+control = "pad.8.6"
+label = "+%"
+when = "keypad"
+action = { key = "+%" }
+color = "amber"
+color_active = "white"
+
+[[bind]]
+control = "pad.8.7"
+label = "Chan"
+when = "keypad"
+action = { key = "chan" }
+color = "blue"
+color_active = "white"
+
+[[bind]]
+control = "pad.8.8"
+label = "Record"
+when = "keypad"
+action = { key = "record" }
+color = "red"
+color_active = "white"
+
+[[bind]]
+control = "pad.7.1"
+label = "4"
+when = "keypad"
+action = { key = "4" }
+color = "white"
+color_active = "white"
+
+[[bind]]
+control = "pad.7.2"
+label = "5"
+when = "keypad"
+action = { key = "5" }
+color = "white"
+color_active = "white"
+
+[[bind]]
+control = "pad.7.3"
+label = "6"
+when = "keypad"
+action = { key = "6" }
+color = "white"
+color_active = "white"
+
+[[bind]]
+control = "pad.7.4"
+label = "-"
+when = "keypad"
+action = { key = "-" }
+color = "light_blue"
+color_active = "white"
+
+[[bind]]
+control = "pad.7.5"
+label = "Full"
+when = "keypad"
+action = { key = "full" }
+color = "amber"
+color_active = "white"
+
+[[bind]]
+control = "pad.7.6"
+label = "-%"
+when = "keypad"
+action = { key = "-%" }
+color = "amber"
+color_active = "white"
+
+[[bind]]
+control = "pad.7.7"
+label = "Group"
+when = "keypad"
+action = { key = "group" }
+color = "blue"
+color_active = "white"
+
+[[bind]]
+control = "pad.7.8"
+label = "Update"
+when = "keypad"
+action = { key = "update" }
+color = "deep_orange"
+color_active = "white"
+
+[[bind]]
+control = "pad.6.1"
+label = "1"
+when = "keypad"
+action = { key = "1" }
+color = "white"
+color_active = "white"
+
+[[bind]]
+control = "pad.6.2"
+label = "2"
+when = "keypad"
+action = { key = "2" }
+color = "white"
+color_active = "white"
+
+[[bind]]
+control = "pad.6.3"
+label = "3"
+when = "keypad"
+action = { key = "3" }
+color = "white"
+color_active = "white"
+
+[[bind]]
+control = "pad.6.4"
+label = "Thru"
+when = "keypad"
+action = { key = "thru" }
+color = "light_blue"
+color_active = "white"
+
+[[bind]]
+control = "pad.6.5"
+label = "Out"
+when = "keypad"
+action = { key = "out" }
+color = "amber"
+color_active = "white"
+
+[[bind]]
+control = "pad.6.6"
+label = "Home"
+when = "keypad"
+action = { key = "home" }
+color = "yellow"
+color_active = "white"
+
+[[bind]]
+control = "pad.6.7"
+label = "Cue"
+when = "keypad"
+action = { key = "cue" }
+color = "blue"
+color_active = "white"
+
+[[bind]]
+control = "pad.6.8"
+label = "Delete"
+when = "keypad"
+action = { key = "delete" }
+color = "dim_red"
+color_active = "white"
+
+[[bind]]
+control = "pad.5.1"
+label = "Clear"
+when = "keypad"
+action = { key = "clear_cmd" }
+color = "red"
+color_active = "white"
+
+[[bind]]
+control = "pad.5.2"
+label = "0"
+when = "keypad"
+action = { key = "0" }
+color = "white"
+color_active = "white"
+
+[[bind]]
+control = "pad.5.3"
+label = "."
+when = "keypad"
+action = { key = "." }
+color = "white"
+color_active = "white"
+
+[[bind]]
+control = "pad.5.4"
+label = "Enter"
+when = "keypad"
+action = { key = "enter" }
+color = "green"
+color_active = "white"
+
+[[bind]]
+control = "pad.5.5"
+label = "Level"
+when = "keypad"
+action = { key = "level" }
+color = "amber"
+color_active = "white"
+
+[[bind]]
+control = "pad.5.6"
+label = "Sneak"
+when = "keypad"
+action = { key = "sneak" }
+color = "yellow"
+color_active = "white"
+
+[[bind]]
+control = "pad.5.7"
+label = "Sub"
+when = "keypad"
+action = { key = "sub" }
+color = "blue"
+color_active = "white"
+
+[[bind]]
+control = "pad.5.8"
+label = "Copy To"
+when = "keypad"
+action = { key = "copy_to" }
+color = "orange"
+color_active = "white"
+
+[[bind]]
+control = "pad.4.1"
+label = "Int Pal"
+when = "keypad"
+action = { key = "intensity_palette" }
+color = "purple"
+color_active = "white"
+
+[[bind]]
+control = "pad.4.2"
+label = "Color Pal"
+when = "keypad"
+action = { key = "color_palette" }
+color = "purple"
+color_active = "white"
+
+[[bind]]
+control = "pad.4.3"
+label = "Focus Pal"
+when = "keypad"
+action = { key = "focus_palette" }
+color = "purple"
+color_active = "white"
+
+[[bind]]
+control = "pad.4.4"
+label = "Beam Pal"
+when = "keypad"
+action = { key = "beam_palette" }
+color = "purple"
+color_active = "white"
+
+[[bind]]
+control = "pad.4.5"
+label = "Preset"
+when = "keypad"
+action = { key = "preset" }
+color = "purple"
+color_active = "white"
+
+[[bind]]
+control = "pad.4.6"
+label = "Macro"
+when = "keypad"
+action = { key = "macro" }
+color = "purple"
+color_active = "white"
+
+[[bind]]
+control = "pad.4.7"
+label = "Address"
+when = "keypad"
+action = { key = "address" }
+color = "purple"
+color_active = "white"
+
+[[bind]]
+control = "pad.4.8"
+label = "Part"
+when = "keypad"
+action = { key = "part" }
+color = "purple"
+color_active = "white"
+
+[[bind]]
+control = "pad.3.1"
+label = "Label"
+when = "keypad"
+action = { key = "label" }
+color = "cyan"
+color_active = "white"
+
+[[bind]]
+control = "pad.3.2"
+label = "Time"
+when = "keypad"
+action = { key = "time" }
+color = "cyan"
+color_active = "white"
+
+[[bind]]
+control = "pad.3.3"
+label = "Go To Cue"
+when = "keypad"
+action = { key = "go_to_cue" }
+color = "cyan"
+color_active = "white"
+
+[[bind]]
+control = "pad.3.4"
+label = "Undo"
+when = "keypad"
+action = { key = "undo" }
+color = "cyan"
+color_active = "white"
+
+[[bind]]
+control = "pad.3.5"
+label = "Live"
+when = "keypad"
+action = { key = "live" }
+color = "lime"
+color_active = "white"
+
+[[bind]]
+control = "pad.3.6"
+label = "Blind"
+when = "keypad"
+action = { key = "blind" }
+color = "lime"
+color_active = "white"
+
+[[bind]]
+control = "pad.3.7"
+label = "Last"
+when = "keypad"
+action = { key = "last" }
+color = "lime"
+color_active = "white"
+
+[[bind]]
+control = "pad.3.8"
+label = "Next"
+when = "keypad"
+action = { key = "next" }
+color = "lime"
+color_active = "white"
+
+[[bind]]
+control = "pad.2.1"
+label = "Highlight"
+when = "keypad"
+action = { key = "highlight" }
+color = "pink"
+color_active = "white"
+
+[[bind]]
+control = "pad.2.2"
+label = "Rem Dim"
+when = "keypad"
+action = { key = "rem_dim" }
+color = "pink"
+color_active = "white"
+
+[[bind]]
+control = "pad.2.3"
+label = "Select Last"
+when = "keypad"
+action = { key = "select_last" }
+color = "pink"
 color_active = "white"

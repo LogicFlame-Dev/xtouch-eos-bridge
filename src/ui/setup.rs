@@ -283,7 +283,12 @@ fn console_picker(app: &mut App, ui: &mut Ui) {
 
 fn eos_card(app: &mut App, ui: &mut Ui) {
     console_picker(app, ui);
-    let eos = &mut app.settings.eos;
+    let users = crate::engine::lock(&app.status).users.clone();
+    let user_before = app.settings.eos.user;
+    let mut new_user = None;
+    let settings = &mut app.settings;
+    let eos = &mut settings.eos;
+    let names = &mut settings.user_names;
     ui.label(RichText::new("Connection").color(DIM));
     ui.horizontal(|ui| {
         for (t, name) in [
@@ -318,9 +323,73 @@ fn eos_card(app: &mut App, ui: &mut Ui) {
                 ui.end_row();
             }
             ui.label(RichText::new("Eos user").color(DIM));
-            ui.add(egui::DragValue::new(&mut eos.user).range(0..=999));
+            ui.horizontal(|ui| {
+                let label = |u: &crate::eos::EosUser| {
+                    u.title(names.get(&u.id.to_string()).map(String::as_str))
+                };
+                let current = users
+                    .iter()
+                    .find(|u| u.id == eos.user)
+                    .map(label)
+                    .unwrap_or_else(|| match (eos.user, names.get(&eos.user.to_string())) {
+                        (0, _) => "User 0 · background".into(),
+                        (n, Some(name)) if !name.trim().is_empty() => {
+                            format!("User {n}: {}", name.trim())
+                        }
+                        (n, _) => format!("User {n}"),
+                    });
+                egui::ComboBox::from_id_salt("eos_user")
+                    .selected_text(current)
+                    .width(240.0)
+                    .show_ui(ui, |ui| {
+                        if users.is_empty() {
+                            ui.label(
+                                RichText::new("Connect to Eos to list its users")
+                                    .size(12.0)
+                                    .color(FAINT),
+                            );
+                        }
+                        for u in users.iter() {
+                            ui.selectable_value(&mut eos.user, u.id, label(u));
+                        }
+                    });
+                ui.add(egui::DragValue::new(&mut eos.user).range(0..=999))
+                    .on_hover_text("Or type a user number");
+            });
             ui.end_row();
+            // Eos doesn't send user labels over OSC, so they're named here.
+            if eos.user > 0 {
+                ui.label(RichText::new("User name").color(DIM));
+                ui.vertical(|ui| {
+                    let key = eos.user.to_string();
+                    let mut text = names.get(&key).cloned().unwrap_or_default();
+                    let resp = ui.add(
+                        egui::TextEdit::singleline(&mut text)
+                            .hint_text("e.g. Scott M | LogicProductions")
+                            .desired_width(240.0),
+                    );
+                    if resp.changed() {
+                        if text.trim().is_empty() {
+                            names.remove(&key);
+                        } else {
+                            names.insert(key, text);
+                        }
+                    }
+                    ui.label(
+                        RichText::new(format!(
+                            "Shown for user {} in the app. Eos doesn't share user labels over OSC.",
+                            eos.user
+                        ))
+                        .size(11.0)
+                        .color(FAINT),
+                    );
+                });
+                ui.end_row();
+            }
         });
+    if eos.user != user_before {
+        new_user = Some(eos.user);
+    }
     ui.add_space(10.0);
 
     let same_machine = matches!(eos.host.trim(), "127.0.0.1" | "localhost");
@@ -383,4 +452,7 @@ fn eos_card(app: &mut App, ui: &mut Ui) {
         }
     };
     ui.label(RichText::new(hint).size(12.0).color(FAINT));
+    if let Some(u) = new_user {
+        app.set_eos_user(u);
+    }
 }

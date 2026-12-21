@@ -13,6 +13,7 @@ mod engine;
 mod eos;
 mod mapping;
 mod midi;
+mod screen;
 mod settings;
 mod ui;
 

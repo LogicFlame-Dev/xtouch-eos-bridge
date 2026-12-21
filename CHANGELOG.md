@@ -3,6 +3,219 @@
 All notable changes to Eos Bridge. Versions follow [semantic versioning](https://semver.org).
 1.x was the original Node.js X-Touch bridge (last release 1.0.9, archived on the `Archive---NodeJs` branch).
 
+## 2.27.1 - 2026-12-21
+
+### Changed
+- README brought up to date for the Akai Fire: mode lights, status lights,
+  locked screen and padlock, Select push, keypad settings (`[keypad]`,
+  `lights`, `when = "keypad"`), user names, and a Live view screenshot.
+- `ci/rust-build.yml` also builds on pushes to `main`.
+
+## 2.27.0 - 2026-12-21
+
+### Added
+- Setup: a "User name" box for the selected Eos user. Eos doesn't send user
+  labels over OSC (its user list only has each user's console type and computer
+  name), so the name you type ("Scott M | LogicProductions") is what the app
+  shows in the user dropdown and the top-bar pill. Saved in the app settings.
+
+### Changed
+- Without a typed name, users show as "User 1: Scotts-SmackBoo (ETCnomad)",
+  from the console Eos reports.
+- Akai Fire mode lights: Mixer lights for faders, User 1 for the programming
+  keypad, User 2 for palettes and the page overview; Channel stays off. The Live
+  view now lights the same ones (it showed Channel).
+
+### Removed
+- The guessed `/eos/get/user/count` and `/eos/get/user/index/<n>` requests. Eos
+  doesn't answer them.
+
+## 2.26.0 - 2026-12-21
+
+### Changed
+- Akai Fire lock: the scrolling "LOCKED" banner was too busy. The pads now show
+  a still padlock in the middle of the grid (shackle, closed body, keyhole) with
+  the lock gradient flowing through it, like the Launchpad's.
+
+## 2.25.1 - 2026-12-21
+
+### Changed
+- Akai Fire lock banner uses the configured lock gradient instead of a fixed
+  rainbow.
+
+## 2.25.0 - 2026-12-21
+
+### Changed
+- Akai Fire lock: instead of a padlock squeezed into the 4 rows (it was cut off
+  at the bottom), the pads scroll a small padlock and "LOCKED" from right to
+  left in rainbow colours. Launchpads keep their gradient padlock.
+
+## 2.24.0 - 2026-12-21
+
+### Added
+- Akai Fire status lights: the four lights between the mute buttons and the pads
+  now show, top to bottom, the Eos connection (green, red when it drops, dull red
+  before Eos answers), the cue (flashes green while one is waiting, red while it
+  fades), channels selected (green) and the surface lock (red). Pick what each
+  light shows in Mapping options, or with `lights = [...]` in the `.eosmap`
+  (`eos`, `cue`, `selection`, `lock`, `keypad`, `off`). The Live view draws them.
+
+### Changed
+- Live view, Akai Fire: the separate PUSH button is gone. Click the Select dial
+  to push it, and the whole dial flashes while it's pushed, on screen or on the
+  desk.
+
+## 2.23.1 - 2026-12-21
+
+### Changed
+- Live view, Akai Fire: the screen now sits between Pattern ▲▼ and Browser, as on
+  the real unit, and the top row is lined up along its top edge.
+
+## 2.23.0 - 2026-12-21
+
+### Added
+- GO buttons flash green while Eos has a cue waiting to go (between a GO
+  binding's `color` and `color_active`). Launchpad: dark / bright green. Fire PLAY:
+  dull / bright green. The X-Touch is left as it was.
+- Live view: the Akai Fire is drawn as it looks on the desk, with every button.
+  The top row has the mode button and Channel / Mixer / User lights, the screen,
+  the 4 knobs, Pattern ▲▼, Browser, the Select knob and Grid ◀▶. The mute buttons
+  sit beside the pads, and Step / Note / Drum / Perform, Shift / Alt and the
+  transport run along the bottom. Click any of them to press it.
+
+### Fixed
+- Fire button lights use the colours each LED really has. PLAY and PATTERN are
+  yellow / green; Step, Note, Drum, Perform, Shift and Rec are yellow / red. PLAY
+  showed dull yellow instead of green.
+
+## 2.22.2 - 2026-12-21
+
+### Fixed
+- User names: the user list Eos sends (`/eos/get/userlist`) only names the
+  console each user is on, not the user. The bridge now also reads each user's
+  label from the show (`/eos/get/user/count` and `/eos/get/user/index/<n>`, the
+  same way it reads palette labels) and shows that, e.g. "User 1: Scott M |
+  LogicProductions". What Eos sends for users is written to the Log.
+
+## 2.22.1 - 2026-12-21
+
+### Changed
+- Akai Fire keypad: the number pad is back on the left by default. Right is still
+  one click away in Mapping options.
+
+## 2.22.0 - 2026-12-21
+
+### Added
+- Akai Fire keypad: the number pad block (the layout's first 6 columns: digits,
+  + - Thru Enter, @ Full Out Level, +% -% Home Sneak) sits on the right by default.
+  Switch it to the left under Mapping options, or with `[keypad] side` in the
+  mapping. The other keys move across beside it. The Launchpad keeps its layout.
+
+## 2.21.1 - 2026-12-21
+
+### Fixed
+- The show name no longer includes the date and time Eos adds to saved show files
+  ("Winter Gala 2026-12-21 04-30-12 AM" shows as "Winter Gala").
+
+## 2.21.0 - 2026-12-21
+
+### Added
+- Programming keypad mode for the Launchpad and Akai Fire: the grid becomes a number
+  pad (7 8 9 / 4 5 6 / 1 2 3 / Clear 0 .) with colour-coded keys for + - Thru Enter,
+  @ Full Out Level, +% -% Home Sneak, Chan Group Cue Sub, palettes and presets,
+  Record Update Delete Copy To, Label Time Go To Cue Undo, Live Blind Last Next,
+  Highlight Rem Dim Select Last.
+  - Fire: the BANK (mode) button toggles it. The Channel / Mixer / User 1 / User 2
+    lights now show the grid's mode: faders, keypad, palettes, fader pages.
+  - Launchpad: press top 5 and top 6 together (`[keypad] chord` in the mapping).
+  - Keys are ordinary bindings with `when = "keypad"`, editable in the app.
+  - The Pads card labels the keys and shows the command line; the Fire's screen
+    shows the command line while the keypad is on.
+- The bridge reads the OSC user's command line from Eos.
+
+### Changed
+- Fire BANK no longer does Select Last (it's on the keypad).
+- Users show as Eos names them, e.g. "User 1: Scott M | LogicProductions". The list
+  Eos sends is written to the Log so it can be checked.
+- The user pill scrolls when its text is too long. Narrow windows shorten the
+  surface, selection and lock pills so everything fits.
+
+### Fixed
+- Switching the Eos user while running now also reads the new user's selection
+  (it kept reading the old one).
+
+## 2.20.0 - 2026-12-21
+
+### Added
+- A user pill in the top bar ("User 1 · FOH"). Click it to switch to another user Eos
+  lists for the show.
+
+### Changed
+- Akai Fire locked screen: the show name is one line of big text that scrolls when
+  it's too long to fit, instead of wrapping.
+- The Fire's screen is sent again every 2 s even when nothing changed, so it doesn't
+  time out and go dark.
+
+## 2.19.0 - 2026-12-21
+
+### Added
+- Setup: the Eos user is a dropdown of the users Eos lists for the show
+  (`/eos/get/userlist`), e.g. "User 2 · ETCnomad (Prog-Laptop)". Picking one switches
+  the bridge to that user straight away, no restart. The number box next to it still
+  takes any user number.
+
+## 2.18.0 - 2026-12-21
+
+### Added
+- The bridge reads the open show's name from Eos (`/eos/get/show/path`, and the
+  `/eos/out/event/show/...` events sent when a show is saved, loaded or cleared).
+- Akai Fire screen while locked: "LOCKED | Show Name", with a padlock beside the
+  show's name (wrapped over up to 3 lines). Without a show name it shows the big
+  padlock as before.
+
+## 2.17.0 - 2026-12-21
+
+### Added
+- Akai Fire default mapping uses the spare buttons as console keys: REC = Record,
+  PATTERN = Update, BROWSER = Clear, BANK = Select Last, pushing the Select knob =
+  Enter, solo 1-4 = Highlight, Rem Dim, Home, Sneak. SHIFT and ALT stay free for the
+  lock sequence.
+
+## 2.16.1 - 2026-12-21
+
+### Changed
+- Akai Fire default mapping: the bumps moved from the bottom row to the grey pads
+  (columns 11-15: top row bumps 1-5, second row bumps 6-10), so the virtual faders
+  use all 4 rows (0% / 50% / 75% / 100%). The macros left there are now 1-14.
+
+## 2.16.0 - 2026-12-21
+
+### Added
+- Akai Fire screen (not yet tested on hardware). The OLED shows:
+  - a header with the fader page, and the selection count, NO EOS or LOCKED;
+  - the active cue big, its label, the next cue and a fade progress bar;
+  - the pad mode (e.g. colour palettes) while one is on;
+  - a knob's parameter and value while you touch it, for 1.5 s after you let go;
+  - a padlock while the surface is locked.
+  It redraws only when the picture changes. The Live view's Pads card shows the same
+  picture, and `--demo akai-fire` animates it.
+
+
+
+### Added
+- Akai Fire support (not yet tested on hardware). Default mapping:
+  - Pads, columns 1-10: virtual faders 1-10 on rows 2-4 (0% / 67% / 100%), lit to the
+    Eos level over RGB SysEx; bottom row: bumps 1-10; columns 11-16: macros 1-24.
+  - Knobs Volume / Pan / Filter / Resonance: intensity, pan, tilt, zoom of the
+    selection. Select knob: fader page.
+  - PLAY = GO, STOP = STOP/BACK, pattern and grid arrows = fader page.
+  - STEP / NOTE / DRUM: colour / focus / beam palettes; hold PERFORM: fader pages.
+  - Lock: Shift, Alt, Shift, Alt. The padlock is drawn on the 4 x 16 grid.
+  - Button LEDs glow dull, bright while pressed or active.
+- Relative knobs can drive faders (1% per click), fader pages and encoder wheels.
+- Pad modes, the lock and the Pads card work on any pad grid size.
+- `--demo akai-fire`.
+
 ## 2.14.0 - 2026-12-21
 
 ### Added

@@ -16,7 +16,11 @@ use tokio::sync::mpsc;
 use tracing::{debug, error, info, warn};
 
 #[path = "engine_modes.rs"]
-mod modes;
+pub mod modes;
+#[path = "engine_lights.rs"]
+pub mod status_lights;
+#[path = "engine_screen.rs"]
+pub mod status_screen;
 #[path = "engine_lock.rs"]
 pub mod surface_lock;
 
@@ -46,6 +50,8 @@ const MOTOR_DEADBAND: f32 = 0.07;
 const EOS_PING_EVERY: Duration = Duration::from_secs(2);
 /// Eos counts as online if it said anything within this window.
 pub const EOS_ONLINE_WINDOW: Duration = Duration::from_secs(5);
+/// Half a GO-button flash.
+const GO_FLASH: Duration = Duration::from_millis(450);
 const LOG_LINES: usize = 400;
 
 // ---------------------------------------------------------------------------
@@ -95,10 +101,21 @@ pub struct Status {
     pub pad_mode: String,
     /// The surface is locked: its controls do nothing until unlocked.
     pub locked: bool,
+    /// The show open on Eos (its file name), if known.
+    pub show_name: String,
+    /// Users Eos lists for the show, and the OSC user the bridge acts as.
+    pub users: Vec<eos::EosUser>,
+    pub eos_user: u32,
+    /// The OSC user's command line, as Eos shows it.
+    pub cmd_line: String,
+    /// What the surface's status lights show, top first.
+    pub lights: Vec<crate::devices::Light>,
     /// RGB colours shown on pads (the lock icon), over `surface`.
     pub surface_rgb: HashMap<String, [u8; 3]>,
     /// Last value sent to each control's LED / motor (mirrors the surface).
     pub surface: HashMap<String, u8>,
+    /// What the surface's screen shows (128 x 64, one byte per pixel), if it has one.
+    pub screen: Vec<u8>,
     /// Playback: the active and pending cue of the selected cue list.
     pub cue_active: Option<eos::CueInfo>,
     pub cue_pending: Option<eos::CueInfo>,
@@ -196,6 +213,23 @@ pub struct Core {
     lock_seq: (usize, Option<Instant>),
     lock_snap_due: Option<Instant>,
     lock_frame_due: Option<Instant>,
+    /// Status screen: when to redraw, the last picture sent, the knob being shown.
+    screen_due: Option<Instant>,
+    screen_last: Vec<u8>,
+    screen_sent: Option<Instant>,
+    /// Buttons held right now (for the keypad chord), and the pad mode from
+    /// before the chord's first button was pressed.
+    held: std::collections::HashSet<String>,
+    chord_prev: Option<String>,
+    /// GO buttons flash while a cue is waiting to go: next toggle, and phase.
+    go_flash_due: Option<Instant>,
+    go_flash_on: bool,
+    lights_due: Option<Instant>,
+    lights_flash: bool,
+    lights_sent: Vec<crate::devices::Light>,
+    /// Buttons and pads held down right now.
+    down: std::collections::HashSet<String>,
+    knob_shown: Option<(String, Option<Instant>)>,
     /// The console's own lockout, as last reported or set.
     eos_locked: Option<bool>,
     /// Palettes / presets by kind: list position -> (number, label).
@@ -272,6 +306,18 @@ impl Core {
             lock_seq: (0, None),
             lock_snap_due: None,
             lock_frame_due: None,
+            screen_due: None,
+            screen_last: Vec::new(),
+            screen_sent: None,
+            held: Default::default(),
+            chord_prev: None,
+            go_flash_due: None,
+            go_flash_on: false,
+            lights_due: None,
+            lights_flash: false,
+            lights_sent: vec![],
+            down: Default::default(),
+            knob_shown: None,
             eos_locked: None,
             palettes: HashMap::new(),
             page_content: BTreeMap::new(),
@@ -413,6 +459,7 @@ impl Core {
             .bindings
             .iter()
             .filter(|b| !matches!(b.action, Action::FaderStep { .. }))
+            .filter(|b| b.when != Condition::Keypad)
             .filter_map(|b| b.color.map(|c| (b.control.clone(), c)))
             .collect();
         for (c, v) in lit {
@@ -466,9 +513,19 @@ impl Core {
         self.osc(cmd::ping());
         self.osc(cmd::fader_bank_config(bank, count));
         self.osc(cmd::get_selected_count());
+        self.osc(cmd::get_show_path());
+        self.osc(cmd::get_user_list());
         self.static_colours();
         self.page_ring();
         self.refresh_rings();
+        self.midi_out.extend(self.device.encode_mode(""));
+        self.go_flash_due = Some(Instant::now());
+        self.lights_sent.clear();
+        self.lights_update(Instant::now());
+        if self.device.has_screen() {
+            self.screen_due = Some(Instant::now());
+            self.screen_tick(Instant::now());
+        }
     }
 
     /// Swap in a new mapping without restarting the connection.
@@ -488,12 +545,31 @@ impl Core {
         for (n, l) in levels {
             self.motors(n, l);
         }
+        self.lights_update(Instant::now());
         let name = self.mapping.file.name.clone();
         self.log(LogKind::Info, format!("Mapping loaded: {name}"));
     }
 
+    /// Switch the OSC user and re-read that user's selection.
+    pub fn set_user(&mut self, user: u32) {
+        if user == self.eos_user {
+            return;
+        }
+        self.eos_user = user;
+        {
+            let mut st = lock(&self.status);
+            st.eos_user = user;
+            st.cmd_line.clear();
+        }
+        self.osc(cmd::set_user(user));
+        self.osc(cmd::get_selected_count());
+        self.log(LogKind::Info, format!("Acting as Eos user {user}"));
+    }
+
     pub fn poll(&mut self) {
         self.osc(cmd::get_selected_count());
+        self.osc(cmd::get_show_path());
+        self.osc(cmd::get_user_list());
         self.resync_motors(Instant::now());
     }
 
@@ -553,6 +629,12 @@ impl Core {
     }
 
     pub fn on_control(&mut self, ev: ControlEvent, now: Instant) {
+        self.control_event(ev, now);
+        self.screen_dirty(now);
+        self.lights_update(now);
+    }
+
+    fn control_event(&mut self, ev: ControlEvent, now: Instant) {
         // Layer switch (program change, or the first control used on the other
         // layer): put the faders where Eos says they should be.
         let on_b = ev.control.contains(".b.");
@@ -572,6 +654,9 @@ impl Core {
         }
         // Touch sensors only tell us a hand is on a fader; they aren't mapped.
         if let Some(fader) = ev.control.strip_suffix(".touch") {
+            if fader.starts_with("knob.") {
+                self.knob_touch(fader, matches!(ev.kind, EventKind::Press), now);
+            }
             self.touch_seen = true;
             match ev.kind {
                 EventKind::Press => {
@@ -604,36 +689,65 @@ impl Core {
         if self.lock_input(&ev, now) {
             return;
         }
+        match ev.kind {
+            EventKind::Press => {
+                self.down.insert(ev.control.clone());
+            }
+            EventKind::Release => {
+                self.down.remove(&ev.control);
+            }
+            _ => {}
+        }
+        // Buttons held together can toggle the programming keypad.
+        if self.keypad_chord(&ev, now) {
+            return;
+        }
         // A palette / page view on the grid takes the pads over.
         if self.mode_pad(&ev.control, ev.kind == EventKind::Press, now) {
             return;
         }
-        let Some(idxs) = self.by_control.get(&ev.control).cloned() else {
+        let keypad = self.pad_mode == "keypad";
+        // Keypad pads: find the key this pad shows (the number pad may be moved).
+        let lookup = match (keypad, ev.control.starts_with("pad.")) {
+            (true, true) => {
+                let cols = self.device.grid().map_or(8, |g| g.1);
+                self.mapping
+                    .keypad_logical(&ev.control, cols)
+                    .unwrap_or_default()
+            }
+            _ => ev.control.clone(),
+        };
+        let Some(idxs) = self.by_control.get(&lookup).cloned() else {
             debug!("unmapped control {} {:?}", ev.control, ev.kind);
             return;
         };
         for i in idxs {
             let b = &self.mapping.bindings[i];
             let ok = match b.when {
+                // While the keypad shows, it replaces the pads' usual jobs.
+                _ if keypad && b.control.starts_with("pad.") => b.when == Condition::Keypad,
                 Condition::Always => true,
                 Condition::FixtureSelected => self.has_selection(),
                 Condition::NothingSelected => !self.has_selection(),
+                Condition::Keypad => keypad,
             };
             if !ok {
                 continue;
             }
             let (action, control) = (b.action.clone(), b.control.clone());
             let (color, color_active) = (b.color, b.color_active);
+            // Light the pad that was pressed (a keypad key may sit elsewhere in the file).
+            let lit = ev.control.clone();
             let strip_pad = matches!(action, Action::FaderStep { .. } | Action::Mode { .. });
             match ev.kind {
                 _ if strip_pad => {}
                 EventKind::Press => {
                     if let Some(c) = color_active {
-                        self.feedback(&control, c);
+                        self.feedback(&lit, c);
                     }
                 }
                 EventKind::Release if color_active.is_some() => {
-                    self.feedback(&control, color.unwrap_or(0));
+                    self.feedback(&lit, color.unwrap_or(0));
                 }
                 _ => {}
             }
@@ -691,6 +805,14 @@ impl Core {
             }
             (Action::BankUp, Press) => self.page_by(1, now),
             (Action::BankDown, Press) => self.page_by(-1, now),
+            // Relative knobs (Akai Fire): turn to page, nudge a fader, or turn a wheel.
+            (Action::BankUp, Turn(d)) => self.page_by(d.signum(), now),
+            (Action::BankDown, Turn(d)) => self.page_by(-d.signum(), now),
+            (Action::Fader(n), Turn(d)) => self.fader_nudge(*n, d, now),
+            (Action::Param { path, step }, Turn(d)) => {
+                let d = d.clamp(-MAX_ENCODER_STEP, MAX_ENCODER_STEP);
+                self.wheel_ticks(path, d, *step < 0.01);
+            }
             (Action::Sub(n), Absolute(v)) => self.osc(cmd::sub_level(*n, v)),
             (Action::Sub(n), Press) => self.osc(cmd::sub_fire(*n, true)),
             (Action::Sub(n), Release) => self.osc(cmd::sub_fire(*n, false)),
@@ -826,10 +948,44 @@ impl Core {
         self.log(LogKind::Event, format!("Fader page {}", self.page));
     }
 
+    /// GO buttons with a `color_active` flash between it and `color` while Eos
+    /// has a pending cue (something to GO to), and rest on `color` otherwise.
+    fn go_flash_tick(&mut self, now: Instant) {
+        if self.go_flash_due.is_some_and(|t| now < t) {
+            return;
+        }
+        let gos: Vec<(String, u8, u8)> = self
+            .mapping
+            .bindings
+            .iter()
+            .filter(|b| matches!(&b.action, Action::Key(k) if k == "go_0"))
+            .filter_map(|b| Some((b.control.clone(), b.color?, b.color_active?)))
+            .collect();
+        if gos.is_empty() {
+            self.go_flash_due = None;
+            return;
+        }
+        let pending = lock(&self.status).cue_pending.is_some();
+        self.go_flash_on = pending && !self.go_flash_on;
+        let keypad = self.pad_mode == "keypad";
+        for (c, idle, active) in gos {
+            if self.down.contains(&c) || (keypad && c.starts_with("pad.")) {
+                continue;
+            }
+            self.feedback(&c, if self.go_flash_on { active } else { idle });
+        }
+        self.go_flash_due = Some(now + GO_FLASH);
+    }
+
     /// Called when `page_sync_due` passes: put motors where Eos says they are.
     pub fn tick(&mut self, now: Instant) {
         self.scan_tick(now);
         self.lock_tick(now);
+        self.screen_tick(now);
+        self.go_flash_tick(now);
+        if self.lights_due.is_some_and(|t| now >= t) {
+            self.lights_update(now);
+        }
         if self.page_sync_due.is_some_and(|t| now >= t) {
             self.page_sync_due = None;
             let levels: Vec<(u32, f32)> = self
@@ -844,6 +1000,33 @@ impl Core {
         }
     }
 
+    /// Turn an Eos encoder wheel by relative ticks: Eos moves on from the
+    /// current value, so the encoder can never jump to an old or made-up position.
+    fn wheel_ticks(&mut self, path: &str, d: i32, fine: bool) {
+        if d == 0 {
+            return;
+        }
+        // Prefer the wheel Eos itself lists for this parameter: it works for
+        // every fixture, whatever Eos calls the parameter. Fall back to the name.
+        match self.wheel_index(path) {
+            Some(index) => self.osc(cmd::active_wheel(index, d, fine)),
+            None => self.osc(cmd::wheel(path, d, fine)),
+        }
+    }
+
+    /// A relative knob on a fader: 1% per tick.
+    fn fader_nudge(&mut self, n: u32, d: i32, now: Instant) {
+        let level = (self.levels.get(&n).copied().unwrap_or(0.0) + d as f32 * 0.01).clamp(0.0, 1.0);
+        self.levels.insert(n, level);
+        self.send_fader(n, level, now);
+        self.set_fader_view(n, |v| {
+            v.level = level;
+            v.touched = Some(now);
+        });
+        self.refresh_strip(n);
+        self.motors(n, level);
+    }
+
     fn param_turn(&mut self, control: &str, path: &str, step: f32, raw: u8) {
         let prev = self.enc_prev.insert(control.to_string(), raw);
         let d = match prev {
@@ -856,17 +1039,7 @@ impl Core {
         // One message is one small turn. A big jump is the knob's stored value
         // changing (layer switch, re-centre), not a hand: never pass it on.
         let d = if d.abs() > MAX_ENCODER_STEP { 0 } else { d };
-        if d != 0 {
-            // Relative wheel ticks: Eos moves on from the current value, so the
-            // encoder can never jump to an old or made-up position.
-            let fine = step < 0.01;
-            // Prefer the wheel Eos itself lists for this parameter: it works for
-            // every fixture, whatever Eos calls the parameter. Fall back to the name.
-            match self.wheel_index(path) {
-                Some(index) => self.osc(cmd::active_wheel(index, d, fine)),
-                None => self.osc(cmd::wheel(path, d, fine)),
-            }
-        }
+        self.wheel_ticks(path, d, step < 0.01);
         // Absolute-mode encoders stop at 0 and 127: put the knob back in the
         // middle before it gets there so it turns forever.
         if !(8..=119).contains(&raw) {
@@ -995,6 +1168,7 @@ impl Core {
                     Condition::Always => true,
                     Condition::FixtureSelected => self.has_selection(),
                     Condition::NothingSelected => !self.has_selection(),
+                    Condition::Keypad => false,
                 };
                 (b.control.clone(), active)
             })
@@ -1007,6 +1181,12 @@ impl Core {
     }
 
     pub fn on_eos(&mut self, ev: EosEvent, now: Instant) {
+        self.eos_event(ev, now);
+        self.screen_dirty(now);
+        self.lights_update(now);
+    }
+
+    fn eos_event(&mut self, ev: EosEvent, now: Instant) {
         match ev {
             EosEvent::Connected => {
                 // New TCP session: Eos forgets subscriptions, so set them up again.
@@ -1016,6 +1196,8 @@ impl Core {
                 self.osc(cmd::ping());
                 self.osc(cmd::fader_bank_config(bank, count));
                 self.osc(cmd::get_selected_count());
+                self.osc(cmd::get_show_path());
+                self.osc(cmd::get_user_list());
                 self.log(LogKind::Info, "Connected to Eos");
                 return;
             }
@@ -1081,6 +1263,14 @@ impl Core {
                 }
             }
             EosEvent::Locked(on) => self.eos_lock_event(on, now),
+            EosEvent::ShowName(name) => lock(&self.status).show_name = name,
+            EosEvent::Users(users, raw) => {
+                if lock(&self.status).users != users {
+                    self.log(LogKind::Info, format!("Eos user list: {raw}"));
+                    lock(&self.status).users = users;
+                }
+            }
+            EosEvent::CmdLine(text) => lock(&self.status).cmd_line = text,
             EosEvent::CueText { pending, text } => {
                 let cue = eos::parse_cue_text(&text);
                 let mut st = lock(&self.status);
@@ -1260,6 +1450,8 @@ pub enum Command {
     Control(ControlEvent),
     /// Lock or unlock the surface from the app.
     SetLock(bool),
+    /// Act as another Eos user (selection and command line follow that user).
+    SetUser(u32),
 }
 
 #[derive(Clone)]
@@ -1400,6 +1592,7 @@ async fn run(
     let poll_every = Duration::from_millis(cfg.mapping.file.behaviour.selection_poll_ms.max(250));
     let mut core = Core::new((info.build)(), cfg.mapping, status.clone());
     core.eos_user = cfg.eos.user;
+    lock(&status).eos_user = cfg.eos.user;
     core.startup();
     lock(&status).running = true;
 
@@ -1418,6 +1611,10 @@ async fn run(
                 Some(Command::ReloadMapping(m)) => core.set_mapping(m),
                 Some(Command::Control(ev)) => core.on_control(ev, Instant::now()),
                 Some(Command::SetLock(on)) => core.set_locked(on, Instant::now()),
+                Some(Command::SetUser(u)) => {
+                    eos.set_user(u);
+                    core.set_user(u);
+                }
             },
             Some(bytes) = midi_rx.recv() => {
                 // Take the whole burst a fader move produces before sending, so
@@ -1819,6 +2016,353 @@ mod tests {
         let file = Mapping::parse(include_str!("../mappings/launchpad.eosmap")).unwrap();
         let m = Mapping::resolve(file, &dev).unwrap();
         Core::new(Box::new(dev), m, Arc::new(Mutex::new(Status::default())))
+    }
+
+    fn fire() -> Core {
+        let dev = crate::devices::akai_fire::Fire::new();
+        let file = Mapping::parse(include_str!("../mappings/akai-fire.eosmap")).unwrap();
+        let m = Mapping::resolve(file, &dev).unwrap();
+        Core::new(Box::new(dev), m, Arc::new(Mutex::new(Status::default())))
+    }
+
+    #[test]
+    fn akai_fire_default_mapping() {
+        let mut c = fire();
+        let t0 = Instant::now();
+        c.startup();
+        assert!(c.midi_out.iter().any(|m| m == &vec![0xB0, 0x7F, 0x00]));
+        c.osc_out.clear();
+        // Column 3: top pad (row 4 = note 56) -> fader 3 at 100%.
+        c.on_midi(&[0x90, 56, 100], t0);
+        assert_eq!(c.osc_out[0].addr, "/eos/fader/1/3");
+        assert_eq!(c.osc_out[0].args, vec![OscType::Float(1.0)]);
+        // Column 3, bottom pad (row 1 = note 104) -> 0%; row 2 (note 88) -> 50%.
+        c.osc_out.clear();
+        c.on_midi(&[0x90, 104, 100], t0 + Duration::from_secs(1));
+        assert_eq!(c.osc_out[0].args, vec![OscType::Float(0.0)]);
+        c.osc_out.clear();
+        c.on_midi(&[0x90, 88, 100], t0 + Duration::from_secs(2));
+        assert_eq!(c.osc_out[0].addr, "/eos/fader/1/3");
+        match c.osc_out[0].args[0] {
+            OscType::Float(v) => assert!((v - 0.5).abs() < 0.01, "{v}"),
+            ref a => panic!("{a:?}"),
+        }
+        // Bumps are on the grey pads: top row, column 12 (note 65) = bump 2,
+        // second row, column 11 (note 80) = bump 6.
+        c.osc_out.clear();
+        c.on_midi(&[0x90, 65, 100], t0 + Duration::from_secs(3));
+        assert_eq!(c.osc_out[0].addr, "/eos/fader/1/2");
+        c.on_midi(&[0x80, 65, 0], t0 + Duration::from_secs(3));
+        c.osc_out.clear();
+        c.on_midi(&[0x90, 80, 100], t0 + Duration::from_secs(3));
+        assert_eq!(c.osc_out[0].addr, "/eos/fader/1/6");
+        c.on_midi(&[0x80, 80, 0], t0 + Duration::from_secs(3));
+        // Corner pads of the grey block are macros.
+        c.osc_out.clear();
+        c.on_midi(&[0x90, 69, 100], t0 + Duration::from_secs(4));
+        assert!(
+            addrs(&mut c).iter().any(|a| a.contains("macro")),
+            "pad.4.16 = macro 13"
+        );
+        // Knob 2 (pan) turns the pan wheel; the Select knob pages.
+        c.osc_out.clear();
+        c.on_midi(&[0xB0, 17, 2], t0);
+        assert_eq!(c.osc_out[0].addr, "/eos/wheel/coarse/pan");
+        c.osc_out.clear();
+        c.on_midi(&[0xB0, 118, 0x7F], t0);
+        assert!(
+            addrs(&mut c)[0].contains("/eos/fader/1/page/-1"),
+            "page down"
+        );
+        // PLAY = GO, and its LED goes bright while held.
+        c.midi_out.clear();
+        c.on_midi(&[0x90, 51, 127], t0);
+        assert_eq!(addrs(&mut c), vec!["/eos/key/go_0"]);
+        assert!(c.midi_out.contains(&vec![0xB0, 51, 4]));
+        // Spare buttons are console keys.
+        for (note, key) in [
+            (53, "record"),
+            (50, "update"),
+            (33, "clear_cmd"),
+            (25, "enter"),
+            (36, "highlight"),
+            (37, "rem_dim"),
+            (38, "home"),
+            (39, "sneak"),
+        ] {
+            c.on_midi(&[0x90, note, 127], t0);
+            assert_eq!(
+                addrs(&mut c),
+                vec![format!("/eos/key/{key}")],
+                "note {note}"
+            );
+            c.on_midi(&[0x80, note, 0], t0);
+            c.osc_out.clear();
+        }
+        // Strip pads light over SysEx.
+        c.midi_out.clear();
+        c.on_eos(
+            EosEvent::FaderLevel {
+                bank: 1,
+                index: 5,
+                level: 0.7,
+            },
+            t0 + Duration::from_secs(5),
+        );
+        assert!(c.midi_out.iter().any(|m| m[0] == 0xF0 && m[1] == 0x47));
+    }
+
+    #[test]
+    fn fire_screen_follows_the_show() {
+        let oled = |c: &Core| {
+            c.midi_out
+                .iter()
+                .filter(|m| m.starts_with(&[0xF0, 0x47, 0x7F, 0x43, 0x0E]))
+                .count()
+        };
+        let mut c = fire();
+        let t0 = Instant::now();
+        c.startup();
+        assert_eq!(oled(&c), 1, "screen drawn at startup");
+        let first = lock(&c.status).screen.clone();
+        assert_eq!(first.len(), crate::screen::W * crate::screen::H);
+        // A new cue redraws once things settle, and only then.
+        c.midi_out.clear();
+        c.on_eos(
+            EosEvent::CueText {
+                pending: false,
+                text: "1/5 Opening Look 3.0 100%".into(),
+            },
+            t0,
+        );
+        c.tick(t0 + Duration::from_millis(10));
+        assert_eq!(oled(&c), 0, "waits for a burst to settle");
+        c.tick(t0 + Duration::from_millis(100));
+        assert_eq!(oled(&c), 1);
+        assert_ne!(lock(&c.status).screen, first);
+        // Nothing new: the idle refresh doesn't resend the same picture straight
+        // away, but does every couple of seconds to keep the screen awake.
+        c.midi_out.clear();
+        c.tick(t0 + Duration::from_millis(1100));
+        assert_eq!(oled(&c), 0);
+        c.tick(t0 + Duration::from_millis(2200));
+        assert_eq!(oled(&c), 1, "keep-alive");
+        // Touching a knob shows its value; letting go clears it after a moment.
+        let before = lock(&c.status).screen.clone();
+        c.on_midi(&[0x90, 17, 127], t0 + Duration::from_secs(3));
+        c.tick(t0 + Duration::from_millis(3100));
+        assert_ne!(lock(&c.status).screen, before, "knob overlay");
+        c.on_midi(&[0x80, 17, 0], t0 + Duration::from_secs(4));
+        c.tick(t0 + Duration::from_millis(4100));
+        assert!(c.knob_shown.is_some(), "lingers");
+        let due = c.next_due().unwrap();
+        assert!(due <= t0 + Duration::from_millis(4000) + status_screen::KNOB_LINGER);
+        c.tick(t0 + Duration::from_secs(6));
+        assert!(c.knob_shown.is_none());
+        assert_eq!(lock(&c.status).screen, before);
+    }
+
+    #[test]
+    fn switching_eos_user() {
+        let mut c = core();
+        c.on_eos(
+            EosEvent::Users(
+                vec![eos::EosUser {
+                    id: 3,
+                    kind: "ETCnomad".into(),
+                    name: "Laptop".into(),
+                }],
+                String::new(),
+            ),
+            Instant::now(),
+        );
+        assert_eq!(
+            lock(&c.status).users[0].title(None),
+            "User 3: Laptop (ETCnomad)"
+        );
+        assert_eq!(
+            lock(&c.status).users[0].title(Some("Scott M | LogicProductions")),
+            "User 3: Scott M | LogicProductions"
+        );
+        assert_eq!(lock(&c.status).users[0].id, 3);
+        c.osc_out.clear();
+        c.set_user(3);
+        assert_eq!(addrs(&mut c), vec!["/eos/user", "/eos/get/chans"]);
+        assert_eq!(lock(&c.status).eos_user, 3);
+        c.set_user(3);
+        assert!(c.osc_out.is_empty(), "no change, nothing sent");
+    }
+
+    #[test]
+    fn fire_locked_screen_scrolls_long_show_names() {
+        let mut c = fire();
+        let t0 = Instant::now();
+        c.startup();
+        c.on_eos(EosEvent::ShowName("A Midsummer Night's Dream".into()), t0);
+        c.set_locked(true, t0);
+        c.tick(t0 + Duration::from_millis(100));
+        let a = lock(&c.status).screen.clone();
+        let due = c.next_due().unwrap();
+        assert!(due <= t0 + Duration::from_millis(200), "next frame soon");
+        c.tick(t0 + Duration::from_millis(400));
+        assert_ne!(lock(&c.status).screen, a, "scrolled");
+        // A short name sits still: no fast redraws.
+        c.on_eos(
+            EosEvent::ShowName("Hair".into()),
+            t0 + Duration::from_millis(500),
+        );
+        c.tick(t0 + Duration::from_millis(600));
+        assert!(c.screen_due.unwrap() >= t0 + Duration::from_millis(1500));
+    }
+
+    #[test]
+    fn fire_bank_shows_the_programming_keypad() {
+        let mut c = fire();
+        let t0 = Instant::now();
+        c.startup();
+        assert!(
+            c.midi_out.contains(&vec![0xB0, 0x1B, 1]),
+            "Mixer light: faders"
+        );
+        c.midi_out.clear();
+        c.osc_out.clear();
+        c.on_midi(&[0x90, 26, 127], t0);
+        c.on_midi(&[0x80, 26, 0], t0);
+        assert_eq!(c.pad_mode, "keypad");
+        assert!(
+            c.midi_out.contains(&vec![0xB0, 0x1B, 2]),
+            "User 1 light: keypad"
+        );
+        // Number pad on the left: top-left pad (note 54) is 7, bottom row
+        // column 4 (note 105) is Enter.
+        c.osc_out.clear();
+        c.on_midi(&[0x90, 54, 100], t0);
+        c.on_midi(&[0x80, 54, 0], t0);
+        assert_eq!(addrs(&mut c), vec!["/eos/key/7"]);
+        c.on_midi(&[0x90, 105, 100], t0);
+        assert_eq!(addrs(&mut c), vec!["/eos/key/enter"]);
+        // On the right: column 11 (note 64) is 7 and top-left is dark.
+        c.mapping.file.keypad.side = crate::mapping::KeypadSide::Right;
+        c.on_midi(&[0x90, 64, 100], t0);
+        assert_eq!(addrs(&mut c), vec!["/eos/key/7"]);
+        c.on_midi(&[0x90, 54, 100], t0);
+        assert!(addrs(&mut c).is_empty());
+        // Grey-block pads that used to be bumps are keypad keys or dark.
+        c.on_midi(&[0x90, 65, 100], t0);
+        assert!(!addrs(&mut c).iter().any(|a| a.starts_with("/eos/fader")));
+        // BANK again: back to the faders.
+        c.on_midi(&[0x90, 26, 127], t0);
+        assert_eq!(c.pad_mode, "");
+        c.on_midi(&[0x90, 54, 100], t0);
+        assert_eq!(addrs(&mut c)[0], "/eos/fader/1/1");
+    }
+
+    #[test]
+    fn launchpad_chord_toggles_the_keypad() {
+        let mut c = launchpad();
+        let t0 = Instant::now();
+        c.startup();
+        // Top 5 then top 6 while 5 is held.
+        c.on_midi(&[0xB0, 108, 127], t0);
+        c.on_midi(&[0xB0, 109, 127], t0);
+        assert_eq!(c.pad_mode, "keypad");
+        c.on_midi(&[0xB0, 109, 0], t0);
+        c.on_midi(&[0xB0, 108, 0], t0);
+        assert_eq!(c.pad_mode, "keypad", "releasing doesn't undo it");
+        c.osc_out.clear();
+        c.on_midi(&[0x90, 81, 100], t0);
+        assert_eq!(addrs(&mut c), vec!["/eos/key/7"]);
+        // A single top 5 still toggles colour palettes as before...
+        c.on_midi(&[0xB0, 108, 127], t0);
+        assert_eq!(c.pad_mode, "cp");
+        c.on_midi(&[0xB0, 108, 0], t0);
+        c.on_midi(&[0xB0, 108, 127], t0);
+        c.on_midi(&[0xB0, 108, 0], t0);
+        assert_eq!(c.pad_mode, "");
+        // ...and the chord from the keypad goes back to the faders.
+        c.set_mode("keypad".into(), t0);
+        c.on_midi(&[0xB0, 109, 127], t0);
+        c.on_midi(&[0xB0, 108, 127], t0);
+        assert_eq!(c.pad_mode, "");
+    }
+
+    #[test]
+    fn fire_status_lights_follow_eos() {
+        let mut c = fire();
+        let t0 = Instant::now();
+        c.startup();
+        let light = |c: &Core, cc: u8| {
+            c.midi_out
+                .iter()
+                .rev()
+                .find(|m| m.len() == 3 && m[0] == 0xB0 && m[1] == cc)
+                .map(|m| m[2])
+        };
+        // Nothing heard from Eos yet: light 1 dull red, the rest off.
+        assert_eq!(light(&c, 0x28), Some(1));
+        assert_eq!(light(&c, 0x2A), Some(0));
+        c.midi_out.clear();
+        c.on_eos(EosEvent::SelectedCount(3), t0);
+        assert_eq!(light(&c, 0x28), Some(4), "Eos online: green");
+        assert_eq!(light(&c, 0x2A), Some(4), "channels selected: green");
+        assert_eq!(light(&c, 0x29), None, "unchanged lights aren't resent");
+        c.on_eos(
+            EosEvent::CueText {
+                pending: true,
+                text: "1/13 Storm 8.0".into(),
+            },
+            t0,
+        );
+        let first = light(&c, 0x29).unwrap();
+        c.tick(t0 + Duration::from_millis(500));
+        let second = light(&c, 0x29).unwrap();
+        let mut seen = [first, second];
+        seen.sort();
+        assert_eq!(seen, [2, 4], "pending cue flashes green");
+        lock(&c.status).locked = true;
+        c.tick(t0 + Duration::from_millis(1000));
+        assert_eq!(light(&c, 0x2B), Some(3), "locked: red");
+    }
+
+    #[test]
+    fn go_flashes_while_a_cue_is_pending() {
+        let mut c = fire();
+        let t0 = Instant::now();
+        c.startup();
+        c.tick(t0);
+        c.midi_out.clear();
+        c.on_eos(
+            EosEvent::CueText {
+                pending: true,
+                text: "1/13 Storm 8.0".into(),
+            },
+            t0,
+        );
+        let play = |c: &Core| {
+            c.midi_out
+                .iter()
+                .filter(|m| m.len() == 3 && m[0] == 0xB0 && m[1] == 51)
+                .map(|m| m[2])
+                .collect::<Vec<_>>()
+        };
+        c.tick(t0 + Duration::from_millis(500));
+        c.tick(t0 + Duration::from_millis(1000));
+        c.tick(t0 + Duration::from_millis(1500));
+        assert_eq!(play(&c), vec![4, 2, 4], "bright / dull green");
+        // No pending cue: steady dull green.
+        c.midi_out.clear();
+        lock(&c.status).cue_pending = None;
+        c.tick(t0 + Duration::from_millis(2000));
+        c.tick(t0 + Duration::from_millis(2500));
+        assert_eq!(play(&c), vec![2, 2]);
+    }
+
+    #[test]
+    fn fader_knob_nudges() {
+        let mut c = core();
+        c.levels.insert(4, 0.5);
+        c.fader_nudge(4, 5, Instant::now());
+        assert_eq!(c.osc_out[0].args, vec![OscType::Float(0.55)]);
     }
 
     #[test]

@@ -13,6 +13,7 @@
 //! the engine over a channel.
 
 use std::net::SocketAddr;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -24,6 +25,32 @@ use tokio::sync::mpsc;
 use tracing::{debug, trace, warn};
 
 use crate::mapping::{EosConfig, Transport};
+
+/// A user Eos lists for the show (`/eos/out/get/userlist`).
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct EosUser {
+    pub id: u32,
+    /// The console the user is on, from `/eos/out/get/userlist`: its type
+    /// ("ETCnomad") and its computer name. Eos sends no user labels over OSC.
+    pub kind: String,
+    pub name: String,
+}
+
+impl EosUser {
+    /// "User 1: Scott M" with a name typed into the app, otherwise
+    /// "User 1: Scotts-SmackBoo (ETCnomad)" from the console Eos reports.
+    pub fn title(&self, custom: Option<&str>) -> String {
+        if let Some(n) = custom.map(str::trim).filter(|n| !n.is_empty()) {
+            return format!("User {}: {n}", self.id);
+        }
+        match (self.name.is_empty(), self.kind.is_empty()) {
+            (true, true) => format!("User {}", self.id),
+            (false, true) => format!("User {}: {}", self.id, self.name),
+            (true, false) => format!("User {}: {}", self.id, self.kind),
+            (false, false) => format!("User {}: {} ({})", self.id, self.name, self.kind),
+        }
+    }
+}
 
 #[derive(Debug, Clone)]
 pub enum EosEvent {
@@ -63,6 +90,13 @@ pub enum EosEvent {
     CueText { pending: bool, text: String },
     /// The console was locked or unlocked (`/eos/out/event/locked`).
     Locked(bool),
+    /// The users in the show: (user id, console type, console name).
+    Users(Vec<EosUser>, String),
+
+    /// The OSC user's command line, e.g. "LIVE: Cue 1 : Chan 1 Thru 5 @".
+    CmdLine(String),
+    /// The open show's name (from its file name). Empty when the show was cleared.
+    ShowName(String),
     /// How far the active cue has run, 0..1.
     CueProgress(f32),
     /// A TCP connection to Eos was (re)established: subscribe again.
@@ -86,9 +120,16 @@ enum Link {
 pub struct EosClient {
     link: Link,
     describe: String,
+    /// The OSC user whose `/eos/out/user/<n>/...` messages are read.
+    user: Arc<AtomicU32>,
 }
 
 impl EosClient {
+    /// Read another user's selection and command line from now on.
+    pub fn set_user(&self, user: u32) {
+        self.user.store(user, Ordering::Relaxed);
+    }
+
     pub async fn connect(cfg: &EosConfig) -> Result<(Self, mpsc::UnboundedReceiver<EosEvent>)> {
         match cfg.transport {
             Transport::Udp => Self::connect_udp(cfg).await,
@@ -113,7 +154,8 @@ impl EosClient {
 
         let sock = Arc::new(sock);
         let (tx, rx) = mpsc::unbounded_channel();
-        let user = cfg.user;
+        let user = Arc::new(AtomicU32::new(cfg.user));
+        let ruser = user.clone();
         let rsock = sock.clone();
         tokio::spawn(async move {
             let mut buf = vec![0u8; 65536];
@@ -121,7 +163,7 @@ impl EosClient {
                 match rsock.recv_from(&mut buf).await {
                     Ok((n, _from)) => match decoder::decode_udp(&buf[..n]) {
                         Ok((_, packet)) => {
-                            if !dispatch(packet, user, &tx) {
+                            if !dispatch(packet, ruser.load(Ordering::Relaxed), &tx) {
                                 return;
                             }
                         }
@@ -145,6 +187,7 @@ impl EosClient {
             Self {
                 link: Link::Udp { sock, target },
                 describe,
+                user,
             },
             rx,
         ))
@@ -159,11 +202,13 @@ impl EosClient {
             "TCP {}: connecting to {addr}",
             if slip { "SLIP" } else { "OSC 1.0" }
         );
-        tokio::spawn(tcp_loop(addr, slip, cfg.user, ev_tx, out_rx));
+        let user = Arc::new(AtomicU32::new(cfg.user));
+        tokio::spawn(tcp_loop(addr, slip, user.clone(), ev_tx, out_rx));
         (
             Self {
                 link: Link::Tcp { out: out_tx },
                 describe,
+                user,
             },
             ev_rx,
         )
@@ -273,7 +318,7 @@ pub fn unframe(buf: &mut Vec<u8>, slip: bool) -> Vec<Vec<u8>> {
 async fn tcp_loop(
     addr: String,
     slip: bool,
-    user: u32,
+    user: Arc<AtomicU32>,
     events: mpsc::UnboundedSender<EosEvent>,
     mut out: mpsc::UnboundedReceiver<Vec<u8>>,
 ) {
@@ -333,7 +378,7 @@ async fn tcp_loop(
                         for pkt in unframe(&mut buf, slip) {
                             match decoder::decode_udp(&pkt) {
                                 Ok((_, p)) => {
-                                    if !dispatch(p, user, &events) {
+                                    if !dispatch(p, user.load(Ordering::Relaxed), &events) {
                                         return;
                                     }
                                 }
@@ -438,6 +483,14 @@ pub mod cmd {
     pub fn get_selected_count() -> OscMessage {
         m("/eos/get/chans".into(), vec![])
     }
+    /// Ask for the show's users (answered on `/eos/out/get/userlist`).
+    pub fn get_user_list() -> OscMessage {
+        m("/eos/get/userlist".into(), vec![])
+    }
+    /// Ask for the show file's path (answered on `/eos/out/get/show/path`).
+    pub fn get_show_path() -> OscMessage {
+        m("/eos/get/show/path".into(), vec![])
+    }
     /// Make OSC act as this Eos user, so selection and the command line match
     /// what's happening on the console for that user.
     pub fn set_user(user: u32) -> OscMessage {
@@ -525,6 +578,66 @@ pub fn parse(msg: &OscMessage, user: u32) -> Option<EosEvent> {
             }
         }
         return None;
+    }
+
+    // The OSC user's command line (only ever sent for that user).
+    if a == "/eos/out/cmd" || a == format!("/eos/out/user/{user}/cmd") {
+        let text = match msg.args.first() {
+            Some(OscType::String(s)) => s.trim().to_string(),
+            _ => String::new(),
+        };
+        return Some(EosEvent::CmdLine(text));
+    }
+
+    // Users: <args per user (3)>, then (<id>, <console type>, <console name>) each.
+    if a == "/eos/out/get/userlist" {
+        let per = arg_f32(msg, 0).map_or(3, |v| v as usize).max(1);
+        let text = |i: usize| match msg.args.get(i) {
+            Some(OscType::String(s)) => s.trim().to_string(),
+            _ => String::new(),
+        };
+        let mut users: Vec<EosUser> = msg.args[1.min(msg.args.len())..]
+            .chunks(per)
+            .enumerate()
+            .filter_map(|(k, _)| {
+                let base = 1 + k * per;
+                let id = arg_f32(msg, base)?;
+                // Any further texts a newer Eos adds go after the second.
+                let rest: Vec<String> = (base + 2..base + per)
+                    .map(text)
+                    .filter(|t| !t.is_empty())
+                    .collect();
+                (id >= 0.0).then(|| EosUser {
+                    id: id as u32,
+                    kind: text(base + 1),
+                    name: rest.join(" | "),
+                })
+            })
+            .collect();
+        users.sort_by_key(|u| u.id);
+        users.dedup_by_key(|u| u.id);
+        return Some(EosEvent::Users(users, format!("{:?}", msg.args)));
+    }
+
+    // The show: its file path when asked, and every time a show is saved, loaded
+    // or cleared (/eos/out/event/show/<saved|loaded|cleared> = <path>).
+    if a == "/eos/out/get/show/path"
+        || a == "/eos/out/show/name"
+        || a.starts_with("/eos/out/event/show/")
+    {
+        let text = match msg.args.first() {
+            Some(OscType::String(s)) => s.as_str(),
+            _ => "",
+        };
+        if a.ends_with("/cleared") {
+            return Some(EosEvent::ShowName(String::new()));
+        }
+        let name = if a == "/eos/out/show/name" {
+            text.trim().to_string()
+        } else {
+            show_name(text)
+        };
+        return Some(EosEvent::ShowName(name));
     }
 
     // Console lockout: /eos/out/event/locked = 1 (locked) or 0 (unlocked).
@@ -654,6 +767,58 @@ pub struct CueInfo {
     pub list: String,
     pub cue: String,
     pub label: String,
+}
+
+/// A show's name from its file path: "C:\\...\\Winter Gala.esf3d" -> "Winter Gala".
+/// Any date or time Eos adds when saving ("Winter Gala 2026-12-21 04-30-12 AM")
+/// is dropped too.
+pub fn show_name(path: &str) -> String {
+    let file = path.trim().rsplit(['/', '\\']).next().unwrap_or("");
+    let stem = match file.rsplit_once('.') {
+        Some((stem, ext)) if ext.to_ascii_lowercase().starts_with("esf") => stem,
+        _ => file,
+    };
+    strip_timestamp(stem)
+}
+
+/// Drop trailing date / time words: "2026-12-21", "04-30-12", "4.30.12", "04:30",
+/// "20261221", "AM" / "PM" after a time, and "(1)"-style copies. A plain number
+/// like the 2 in "Hamlet 2" stays.
+fn strip_timestamp(stem: &str) -> String {
+    let words: Vec<&str> = stem.split([' ', '_']).filter(|w| !w.is_empty()).collect();
+    let is_stamp = |w: &str| {
+        let w = w.trim_matches(|c| c == '(' || c == ')' || c == '[' || c == ']');
+        let digits = w.chars().filter(char::is_ascii_digit).count();
+        let seps = w
+            .chars()
+            .filter(|c| matches!(c, '-' | '.' | ':' | '/'))
+            .count();
+        let only = w
+            .chars()
+            .all(|c| c.is_ascii_digit() || matches!(c, '-' | '.' | ':' | '/'));
+        only && digits >= 2 && (seps >= 1 || digits >= 6)
+    };
+    let mut end = words.len();
+    let mut cut = false;
+    while end > 1 {
+        let w = words[end - 1];
+        let ampm = matches!(w.to_ascii_lowercase().as_str(), "am" | "pm");
+        // "0430" or "AM" only count right after a date or time.
+        let clock = w.len() >= 3 && w.chars().all(|c| c.is_ascii_digit());
+        if is_stamp(w) || ((ampm || clock) && end > 2 && is_stamp(words[end - 2])) {
+            end -= 1;
+            cut = true;
+        } else {
+            break;
+        }
+    }
+    if !cut {
+        return stem.trim().to_string();
+    }
+    words[..end]
+        .join(" ")
+        .trim_end_matches(['-', ' '])
+        .to_string()
 }
 
 pub fn parse_cue_text(text: &str) -> Option<CueInfo> {
@@ -1089,6 +1254,65 @@ mod tests {
             ),
             "{ev:?}"
         );
+    }
+
+    #[test]
+    fn user_list() {
+        let ev = parse(
+            &m(
+                "/eos/out/get/userlist",
+                vec![
+                    OscType::Int(3),
+                    OscType::Int(2),
+                    OscType::String("Ion Xe".into()),
+                    OscType::String("FOH".into()),
+                    OscType::Int(1),
+                    OscType::String("ETCnomad".into()),
+                    OscType::String("PC-Name".into()),
+                ],
+            ),
+            1,
+        );
+        let Some(EosEvent::Users(u, _)) = ev else {
+            panic!("{ev:?}")
+        };
+        assert_eq!(u.len(), 2);
+        assert_eq!(
+            (u[0].id, u[0].kind.as_str(), u[0].name.as_str()),
+            (1, "ETCnomad", "PC-Name")
+        );
+        assert_eq!(u[1].id, 2);
+    }
+
+    #[test]
+    fn show_name_from_path() {
+        let ev = |addr, path: &str| parse(&m(addr, vec![OscType::String(path.into())]), 1);
+        let name = |e: Option<EosEvent>| match e {
+            Some(EosEvent::ShowName(n)) => n,
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(
+            name(ev(
+                "/eos/out/get/show/path",
+                r"C:\Users\user\Documents\ETC\Eos\ShowArchive\Winter Gala.esf3d"
+            )),
+            "Winter Gala"
+        );
+        assert_eq!(
+            name(ev("/eos/out/event/show/loaded", "/shows/panto.v2.esf3d")),
+            "panto.v2"
+        );
+        assert_eq!(name(ev("/eos/out/event/show/cleared", "")), "");
+        for (file, want) in [
+            ("Winter Gala 2026-12-21 04-30-12 AM.esf3d", "Winter Gala"),
+            ("Winter Gala_2026-12-21_0430.esf3d", "Winter Gala"),
+            ("Panto 12.21.2026 4.30.12 PM.esf3d", "Panto"),
+            ("Panto 20261221 043012.esf3d", "Panto"),
+            ("Hamlet 2.esf3d", "Hamlet 2"),
+            ("2026-12-21.esf3d", "2026-12-21"),
+        ] {
+            assert_eq!(show_name(file), want, "{file}");
+        }
     }
 
     #[test]

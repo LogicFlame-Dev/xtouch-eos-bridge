@@ -102,30 +102,9 @@ pub fn hue_color(h: f32) -> Color32 {
 
 /// Approximate Launchpad palette colours for swatches.
 pub fn palette_color(idx: u8) -> Color32 {
-    use crate::devices::palette::NAMED;
-    let named = |n: &str| match n {
-        "off" => Color32::from_rgb(30, 30, 30),
-        "grey" => Color32::from_rgb(110, 110, 110),
-        "white" | "cool_white" => Color32::from_rgb(240, 240, 240),
-        "red" => Color32::from_rgb(255, 40, 40),
-        "dim_red" => Color32::from_rgb(140, 20, 20),
-        "orange" | "deep_orange" => Color32::from_rgb(255, 120, 20),
-        "yellow" => Color32::from_rgb(255, 230, 40),
-        "lime" => Color32::from_rgb(160, 255, 40),
-        "green" => Color32::from_rgb(40, 230, 60),
-        "dark_green" => Color32::from_rgb(20, 110, 30),
-        "light_blue" => Color32::from_rgb(110, 200, 255),
-        "blue" => Color32::from_rgb(40, 80, 255),
-        "purple" => Color32::from_rgb(140, 60, 255),
-        "pink" => Color32::from_rgb(255, 90, 200),
-        "magenta" => Color32::from_rgb(255, 40, 220),
-        "cyan" => Color32::from_rgb(40, 230, 255),
-        "amber" => Color32::from_rgb(255, 170, 30),
-        _ => FAINT,
-    };
-    NAMED
-        .iter()
-        .find(|(_, v)| *v == idx)
-        .map(|(n, _)| named(n))
-        .unwrap_or(FAINT)
+    match crate::devices::palette::rgb(idx) {
+        Some([0, 0, 0]) => Color32::from_rgb(30, 30, 30),
+        Some([r, g, b]) => Color32::from_rgb(r, g, b),
+        None => FAINT,
+    }
 }

@@ -64,6 +64,40 @@ pub fn pill(ui: &mut Ui, color: Color32, label: &str, detail: &str, pulse: bool)
         .response
 }
 
+/// A pill whose text scrolls sideways when it's wider than `max_w`.
+pub fn marquee_pill(ui: &mut Ui, color: Color32, text: &str, max_w: f32) -> Response {
+    egui::Frame::new()
+        .fill(CARD)
+        .stroke(Stroke::new(1.0, BORDER))
+        .corner_radius(CornerRadius::same(20))
+        .inner_margin(egui::Margin::symmetric(12, 6))
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                let (r, _) = ui.allocate_exact_size(vec2(10.0, 10.0), Sense::hover());
+                ui.painter().circle_filled(r.center(), 4.5, color);
+                let font = egui::TextStyle::Body.resolve(ui.style());
+                let galley = ui.painter().layout_no_wrap(text.to_string(), font, TEXT);
+                let w = galley.size().x;
+                let h = galley.size().y;
+                let (rect, _) = ui.allocate_exact_size(vec2(w.min(max_w), h), Sense::hover());
+                let p = ui.painter_at(rect);
+                if w <= max_w {
+                    p.galley(rect.min, galley, TEXT);
+                } else {
+                    // Scroll at 30 px/s, with a gap before the text comes round again.
+                    let gap = 40.0;
+                    let t = ui.input(|i| i.time) as f32;
+                    let x = (t * 30.0) % (w + gap);
+                    let first = rect.min - vec2(x, 0.0);
+                    p.galley(first, galley.clone(), TEXT);
+                    p.galley(first + vec2(w + gap, 0.0), galley, TEXT);
+                    ui.ctx().request_repaint();
+                }
+            });
+        })
+        .response
+}
+
 /// Big primary button with a solid fill.
 pub fn big_button(ui: &mut Ui, text: &str, fill: Color32) -> Response {
     let btn = egui::Button::new(

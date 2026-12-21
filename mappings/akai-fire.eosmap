@@ -1,0 +1,716 @@
+# Akai Fire -> ETC Eos: default mapping.
+#
+# Controls: pad.<row>.<col> (4 rows x 16, row 1 = bottom), knob.1..4 (Volume, Pan,
+# Filter, Resonance), knob.select, button.select (push), and buttons:
+# button.play, .stop, .rec, .pattern, .pattern_up, .pattern_down, .grid_left,
+# .grid_right, .browser, .bank, .step, .note, .drum, .perform, .shift, .alt,
+# .solo.1..4. Buttons glow dull with any `color` and bright with "white".
+
+format = 1
+name = "Akai Fire - default"
+device = "akai-fire"
+# The four lights between the mute buttons and the pads, top first. Pick from
+# eos, cue, selection, lock, keypad or off.
+lights = ["eos", "cue", "selection", "lock"]
+
+[fader_bank]
+index = 1
+count = 10
+
+[behaviour]
+zero_eos_faders_on_exit = false
+
+# Lock: Shift, Alt, Shift, Alt. The pads show a padlock while locked,
+# in the `colors` gradient below.
+[lock]
+sequence = ["button.shift", "button.alt", "button.shift", "button.alt"]
+window_ms = 3000
+colors = ["#ff2a6d", "#7b2cff", "#05d9e8"]
+speed = 0.4
+follow_eos = true
+lock_eos = true
+
+# Programming keypad (BANK button): which side the number pad and the keys next
+# to it (the layout's first 6 columns) sit on, "right" or "left".
+[keypad]
+side = "left"
+
+# --- Virtual faders 1-10: columns 1-10, all 4 rows -----------------------------
+# Bottom pad of each column = 0%, then 50%, 75%, top = 100%. The knobs do fine moves.
+[[bind]]
+control = "pad.1..4.1"
+action = { strip = 1 }
+color = "blue"
+color_active = "red"
+
+[[bind]]
+control = "pad.1..4.2"
+action = { strip = 2 }
+color = "blue"
+color_active = "red"
+
+[[bind]]
+control = "pad.1..4.3"
+action = { strip = 3 }
+color = "blue"
+color_active = "red"
+
+[[bind]]
+control = "pad.1..4.4"
+action = { strip = 4 }
+color = "blue"
+color_active = "red"
+
+[[bind]]
+control = "pad.1..4.5"
+action = { strip = 5 }
+color = "blue"
+color_active = "red"
+
+[[bind]]
+control = "pad.1..4.6"
+action = { strip = 6 }
+color = "blue"
+color_active = "red"
+
+[[bind]]
+control = "pad.1..4.7"
+action = { strip = 7 }
+color = "blue"
+color_active = "red"
+
+[[bind]]
+control = "pad.1..4.8"
+action = { strip = 8 }
+color = "blue"
+color_active = "red"
+
+[[bind]]
+control = "pad.1..4.9"
+action = { strip = 9 }
+color = "blue"
+color_active = "red"
+
+[[bind]]
+control = "pad.1..4.10"
+action = { strip = 10 }
+color = "blue"
+color_active = "red"
+
+# --- Bumps 1-10: columns 11-15, top two rows ---------------------------------
+# Top row = bumps 1-5, the row under it = bumps 6-10.
+[[bind]]
+control = "pad.4.11..15"
+action = { bump = "1..5" }
+color = "amber"
+color_active = "white"
+
+[[bind]]
+control = "pad.3.11..15"
+action = { bump = "6..10" }
+color = "amber"
+color_active = "white"
+
+# --- Macros 1-14: the rest of columns 11-16 -----------------------------------
+[[bind]]
+control = "pad.2.11..16"
+action = { macro = "1..6" }
+color = "grey"
+color_active = "white"
+
+[[bind]]
+control = "pad.1.11..16"
+action = { macro = "7..12" }
+color = "grey"
+color_active = "white"
+
+[[bind]]
+control = "pad.4.16"
+action = { macro = 13 }
+color = "grey"
+color_active = "white"
+
+[[bind]]
+control = "pad.3.16"
+action = { macro = 14 }
+color = "grey"
+color_active = "white"
+
+# --- Knobs: selected fixtures ------------------------------------------------
+[[bind]]
+control = "knob.1"
+label = "Volume"
+action = { param = "intens", step = 0.02 }
+
+[[bind]]
+control = "knob.2"
+label = "Pan"
+action = { param = "pan", step = 0.015 }
+
+[[bind]]
+control = "knob.3"
+label = "Filter"
+action = { param = "tilt", step = 0.015 }
+
+[[bind]]
+control = "knob.4"
+label = "Resonance"
+action = { param = "zoom", step = 0.02 }
+
+# Select knob: turn to change fader page.
+[[bind]]
+control = "knob.select"
+action = "bank_up"
+
+# --- Playback and paging -----------------------------------------------------
+[[bind]]
+control = "button.play"
+label = "GO"
+action = "go"
+# Dull green; flashes bright green while a cue is waiting to go.
+color = "green"
+color_active = "white"
+
+[[bind]]
+control = "button.stop"
+label = "STOP/BACK"
+action = "stop"
+color = "yellow"
+color_active = "white"
+
+[[bind]]
+control = "button.pattern_up"
+action = "bank_up"
+color = "red"
+color_active = "white"
+
+[[bind]]
+control = "button.pattern_down"
+action = "bank_down"
+color = "red"
+color_active = "white"
+
+[[bind]]
+control = "button.grid_left"
+action = "bank_down"
+color = "red"
+color_active = "white"
+
+[[bind]]
+control = "button.grid_right"
+action = "bank_up"
+color = "red"
+color_active = "white"
+
+# --- Console keys on the spare buttons ---------------------------------------
+# REC = Record, PATTERN = Update, BROWSER = Clear, push Select = Enter,
+# solo 1-4 = Highlight, Rem Dim, Home, Sneak.
+# SHIFT and ALT are kept free for the lock sequence.
+[[bind]]
+control = "button.rec"
+label = "Record"
+action = { key = "record" }
+color = "red"
+color_active = "white"
+
+[[bind]]
+control = "button.pattern"
+label = "Update"
+action = { key = "update" }
+color = "yellow"
+color_active = "white"
+
+[[bind]]
+control = "button.browser"
+label = "Clear"
+action = { key = "clear_cmd" }
+color = "green"
+color_active = "white"
+
+[[bind]]
+control = "button.select"
+label = "Enter"
+action = { key = "enter" }
+
+# BANK (the mode button by the knobs) shows or hides the programming keypad.
+[[bind]]
+control = "button.bank"
+label = "Programming keypad"
+action = { mode = "keypad" }
+color = "red"
+color_active = "white"
+
+[[bind]]
+control = "button.solo.1"
+label = "Highlight"
+action = { key = "highlight" }
+color = "green"
+color_active = "white"
+
+[[bind]]
+control = "button.solo.2"
+label = "Rem Dim"
+action = { key = "rem_dim" }
+color = "green"
+color_active = "white"
+
+[[bind]]
+control = "button.solo.3"
+label = "Home"
+action = { key = "home" }
+color = "green"
+color_active = "white"
+
+[[bind]]
+control = "button.solo.4"
+label = "Sneak"
+action = { key = "sneak" }
+color = "green"
+color_active = "white"
+
+# --- Pad modes: STEP / NOTE / DRUM toggle palettes, hold PERFORM for pages ---
+[[bind]]
+control = "button.step"
+label = "Colour palettes"
+action = { mode = "color_palettes" }
+color = "red"
+color_active = "white"
+
+[[bind]]
+control = "button.note"
+label = "Focus palettes"
+action = { mode = "focus_palettes" }
+color = "red"
+color_active = "white"
+
+[[bind]]
+control = "button.drum"
+label = "Beam palettes"
+action = { mode = "beam_palettes" }
+color = "red"
+color_active = "white"
+
+[[bind]]
+control = "button.perform"
+label = "Fader pages (hold)"
+action = { mode = "pages", hold = true }
+color = "red"
+color_active = "white"
+
+# --- Programming keypad (press BANK; the User 1 light shows it's on) ---------
+# Written with the number pad on the left; `[keypad] side = "right"` moves the
+# first 6 columns (number pad, + - Thru Enter, @ Full Out Level, +% -% Home
+# Sneak) to the right edge and the rest across beside them.
+# Number pad (Clear, 0, . on the bottom row), then + - Thru Enter,
+# @ Full Out Level, +% -% Home Sneak, Chan Group Cue Sub, palettes, presets,
+# Record Update Delete Copy To, Label Time Go To Cue Undo, Live Blind Last Next,
+# Highlight Rem Dim Select Last. Pads bound `when = "keypad"` only work, and
+# only light, while the keypad shows.
+
+[[bind]]
+control = "pad.4.1"
+label = "7"
+when = "keypad"
+action = { key = "7" }
+color = "white"
+color_active = "white"
+
+[[bind]]
+control = "pad.4.2"
+label = "8"
+when = "keypad"
+action = { key = "8" }
+color = "white"
+color_active = "white"
+
+[[bind]]
+control = "pad.4.3"
+label = "9"
+when = "keypad"
+action = { key = "9" }
+color = "white"
+color_active = "white"
+
+[[bind]]
+control = "pad.4.4"
+label = "+"
+when = "keypad"
+action = { key = "+" }
+color = "light_blue"
+color_active = "white"
+
+[[bind]]
+control = "pad.4.5"
+label = "@"
+when = "keypad"
+action = { key = "@" }
+color = "light_blue"
+color_active = "white"
+
+[[bind]]
+control = "pad.4.6"
+label = "+%"
+when = "keypad"
+action = { key = "+%" }
+color = "amber"
+color_active = "white"
+
+[[bind]]
+control = "pad.4.7"
+label = "Chan"
+when = "keypad"
+action = { key = "chan" }
+color = "blue"
+color_active = "white"
+
+[[bind]]
+control = "pad.4.8"
+label = "Int Pal"
+when = "keypad"
+action = { key = "intensity_palette" }
+color = "purple"
+color_active = "white"
+
+[[bind]]
+control = "pad.4.9"
+label = "Preset"
+when = "keypad"
+action = { key = "preset" }
+color = "purple"
+color_active = "white"
+
+[[bind]]
+control = "pad.4.10"
+label = "Record"
+when = "keypad"
+action = { key = "record" }
+color = "red"
+color_active = "white"
+
+[[bind]]
+control = "pad.4.11"
+label = "Label"
+when = "keypad"
+action = { key = "label" }
+color = "cyan"
+color_active = "white"
+
+[[bind]]
+control = "pad.4.12"
+label = "Live"
+when = "keypad"
+action = { key = "live" }
+color = "lime"
+color_active = "white"
+
+[[bind]]
+control = "pad.4.13"
+label = "Highlight"
+when = "keypad"
+action = { key = "highlight" }
+color = "pink"
+color_active = "white"
+
+[[bind]]
+control = "pad.3.1"
+label = "4"
+when = "keypad"
+action = { key = "4" }
+color = "white"
+color_active = "white"
+
+[[bind]]
+control = "pad.3.2"
+label = "5"
+when = "keypad"
+action = { key = "5" }
+color = "white"
+color_active = "white"
+
+[[bind]]
+control = "pad.3.3"
+label = "6"
+when = "keypad"
+action = { key = "6" }
+color = "white"
+color_active = "white"
+
+[[bind]]
+control = "pad.3.4"
+label = "-"
+when = "keypad"
+action = { key = "-" }
+color = "light_blue"
+color_active = "white"
+
+[[bind]]
+control = "pad.3.5"
+label = "Full"
+when = "keypad"
+action = { key = "full" }
+color = "amber"
+color_active = "white"
+
+[[bind]]
+control = "pad.3.6"
+label = "-%"
+when = "keypad"
+action = { key = "-%" }
+color = "amber"
+color_active = "white"
+
+[[bind]]
+control = "pad.3.7"
+label = "Group"
+when = "keypad"
+action = { key = "group" }
+color = "blue"
+color_active = "white"
+
+[[bind]]
+control = "pad.3.8"
+label = "Color Pal"
+when = "keypad"
+action = { key = "color_palette" }
+color = "purple"
+color_active = "white"
+
+[[bind]]
+control = "pad.3.9"
+label = "Macro"
+when = "keypad"
+action = { key = "macro" }
+color = "purple"
+color_active = "white"
+
+[[bind]]
+control = "pad.3.10"
+label = "Update"
+when = "keypad"
+action = { key = "update" }
+color = "deep_orange"
+color_active = "white"
+
+[[bind]]
+control = "pad.3.11"
+label = "Time"
+when = "keypad"
+action = { key = "time" }
+color = "cyan"
+color_active = "white"
+
+[[bind]]
+control = "pad.3.12"
+label = "Blind"
+when = "keypad"
+action = { key = "blind" }
+color = "lime"
+color_active = "white"
+
+[[bind]]
+control = "pad.3.13"
+label = "Rem Dim"
+when = "keypad"
+action = { key = "rem_dim" }
+color = "pink"
+color_active = "white"
+
+[[bind]]
+control = "pad.2.1"
+label = "1"
+when = "keypad"
+action = { key = "1" }
+color = "white"
+color_active = "white"
+
+[[bind]]
+control = "pad.2.2"
+label = "2"
+when = "keypad"
+action = { key = "2" }
+color = "white"
+color_active = "white"
+
+[[bind]]
+control = "pad.2.3"
+label = "3"
+when = "keypad"
+action = { key = "3" }
+color = "white"
+color_active = "white"
+
+[[bind]]
+control = "pad.2.4"
+label = "Thru"
+when = "keypad"
+action = { key = "thru" }
+color = "light_blue"
+color_active = "white"
+
+[[bind]]
+control = "pad.2.5"
+label = "Out"
+when = "keypad"
+action = { key = "out" }
+color = "amber"
+color_active = "white"
+
+[[bind]]
+control = "pad.2.6"
+label = "Home"
+when = "keypad"
+action = { key = "home" }
+color = "yellow"
+color_active = "white"
+
+[[bind]]
+control = "pad.2.7"
+label = "Cue"
+when = "keypad"
+action = { key = "cue" }
+color = "blue"
+color_active = "white"
+
+[[bind]]
+control = "pad.2.8"
+label = "Focus Pal"
+when = "keypad"
+action = { key = "focus_palette" }
+color = "purple"
+color_active = "white"
+
+[[bind]]
+control = "pad.2.9"
+label = "Address"
+when = "keypad"
+action = { key = "address" }
+color = "purple"
+color_active = "white"
+
+[[bind]]
+control = "pad.2.10"
+label = "Delete"
+when = "keypad"
+action = { key = "delete" }
+color = "dim_red"
+color_active = "white"
+
+[[bind]]
+control = "pad.2.11"
+label = "Go To Cue"
+when = "keypad"
+action = { key = "go_to_cue" }
+color = "cyan"
+color_active = "white"
+
+[[bind]]
+control = "pad.2.12"
+label = "Last"
+when = "keypad"
+action = { key = "last" }
+color = "lime"
+color_active = "white"
+
+[[bind]]
+control = "pad.2.13"
+label = "Select Last"
+when = "keypad"
+action = { key = "select_last" }
+color = "pink"
+color_active = "white"
+
+[[bind]]
+control = "pad.1.1"
+label = "Clear"
+when = "keypad"
+action = { key = "clear_cmd" }
+color = "red"
+color_active = "white"
+
+[[bind]]
+control = "pad.1.2"
+label = "0"
+when = "keypad"
+action = { key = "0" }
+color = "white"
+color_active = "white"
+
+[[bind]]
+control = "pad.1.3"
+label = "."
+when = "keypad"
+action = { key = "." }
+color = "white"
+color_active = "white"
+
+[[bind]]
+control = "pad.1.4"
+label = "Enter"
+when = "keypad"
+action = { key = "enter" }
+color = "green"
+color_active = "white"
+
+[[bind]]
+control = "pad.1.5"
+label = "Level"
+when = "keypad"
+action = { key = "level" }
+color = "amber"
+color_active = "white"
+
+[[bind]]
+control = "pad.1.6"
+label = "Sneak"
+when = "keypad"
+action = { key = "sneak" }
+color = "yellow"
+color_active = "white"
+
+[[bind]]
+control = "pad.1.7"
+label = "Sub"
+when = "keypad"
+action = { key = "sub" }
+color = "blue"
+color_active = "white"
+
+[[bind]]
+control = "pad.1.8"
+label = "Beam Pal"
+when = "keypad"
+action = { key = "beam_palette" }
+color = "purple"
+color_active = "white"
+
+[[bind]]
+control = "pad.1.9"
+label = "Part"
+when = "keypad"
+action = { key = "part" }
+color = "purple"
+color_active = "white"
+
+[[bind]]
+control = "pad.1.10"
+label = "Copy To"
+when = "keypad"
+action = { key = "copy_to" }
+color = "orange"
+color_active = "white"
+
+[[bind]]
+control = "pad.1.11"
+label = "Undo"
+when = "keypad"
+action = { key = "undo" }
+color = "cyan"
+color_active = "white"
+
+[[bind]]
+control = "pad.1.12"
+label = "Next"
+when = "keypad"
+action = { key = "next" }
+color = "lime"
+color_active = "white"

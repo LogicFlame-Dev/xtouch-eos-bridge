@@ -23,6 +23,31 @@ pub const NAMED: &[(&str, u8)] = &[
     ("cool_white", 119),
 ];
 
+/// Roughly how each named colour looks, for surfaces and screens that take RGB.
+pub fn rgb(idx: u8) -> Option<[u8; 3]> {
+    let name = NAMED.iter().find(|(_, v)| *v == idx)?.0;
+    Some(match name {
+        "off" => [0, 0, 0],
+        "grey" => [110, 110, 110],
+        "white" | "cool_white" => [240, 240, 240],
+        "red" => [255, 40, 40],
+        "dim_red" => [140, 20, 20],
+        "orange" | "deep_orange" => [255, 120, 20],
+        "yellow" => [255, 230, 40],
+        "lime" => [160, 255, 40],
+        "green" => [40, 230, 60],
+        "dark_green" => [20, 110, 30],
+        "light_blue" => [110, 200, 255],
+        "blue" => [40, 80, 255],
+        "purple" => [140, 60, 255],
+        "pink" => [255, 90, 200],
+        "magenta" => [255, 40, 220],
+        "cyan" => [40, 230, 255],
+        "amber" => [255, 170, 30],
+        _ => return None,
+    })
+}
+
 pub const RED: u8 = 5;
 pub const BLUE: u8 = 45;
 
