@@ -3,6 +3,20 @@
 All notable changes to Eos Bridge. Versions follow [semantic versioning](https://semver.org).
 1.x was the original Node.js X-Touch bridge (last release 1.0.9, archived on the `Archive---NodeJs` branch).
 
+## 2.31.9 - 2026-12-21
+
+### Added
+- Builds from the rust-rewrite branch are published under Releases as a
+  pre-release, tagged `v<version>-B` (e.g. `v2.31.9-B`), with the Windows,
+  macOS and Linux downloads. No GitHub login needed and they don't expire.
+  Pushing the same version again replaces its downloads.
+
+## 2.31.8 - 2026-12-21
+
+### Changed
+- GitHub build uses `actions/checkout@v6` and `actions/upload-artifact@v6`
+  (Node 24), clearing the Node 20 deprecation warning.
+
 ## 2.31.7 - 2026-12-21
 
 ### Added
