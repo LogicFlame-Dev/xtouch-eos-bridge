@@ -23,6 +23,9 @@ pub const NAMED: &[(&str, u8)] = &[
     ("cool_white", 119),
 ];
 
+pub const RED: u8 = 5;
+pub const BLUE: u8 = 45;
+
 pub fn lookup(name: &str) -> Option<u8> {
     let n = name.trim().to_ascii_lowercase().replace([' ', '-'], "_");
     NAMED.iter().find(|(k, _)| *k == n).map(|(_, v)| *v)

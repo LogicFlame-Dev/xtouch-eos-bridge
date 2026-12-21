@@ -3,6 +3,78 @@
 All notable changes to Eos Bridge. Versions follow [semantic versioning](https://semver.org).
 1.x was the original Node.js X-Touch bridge (last release 1.0.9, still on the `main` branch).
 
+## 2.13.0 - 2026-12-21
+
+### Added
+- The surface lock follows the console: locking Eos (Shift+Escape, or a macro) locks the
+  surface, and unlocking Eos unlocks it (`/eos/out/event/locked`). `follow_eos` in `[lock]`.
+- Locking the surface can lock the console too, and unlocking it unlocks the console
+  (`/eos/key/console_lockout`). `lock_eos` in `[lock]`; on in the default mappings.
+- Both are checkboxes under Surface lock in Mapping options.
+
+## 2.12.0 - 2026-12-20
+
+### Added
+- Surface lock. Press the mapping's lock sequence (each press within 3 s) to lock the
+  surface; press it again to unlock. While locked, faders, pads, buttons and encoders
+  do nothing, and motor faders still follow Eos.
+  - Launchpad: the grid shows a padlock in an animated gradient (RGB SysEx on MK2, X,
+    Mini MK3 and Pro MK3). Default sequence: top 8, 7, 6, 5.
+  - X-Touch: a fader pushed while locked goes back to the Eos level when you let go,
+    and the fader buttons blink. Default sequence: bank down, up, down, up.
+  - Mapping options: record a new sequence from the surface, set the time between
+    presses, and pick the gradient colours and speed. New `[lock]` table in `.eosmap`.
+  - Lock or unlock from the new lock pill in the top bar.
+
+### Fixed
+- Launchpad virtual faders now show every level Eos sends. Levels under one pad's step
+  (below 14%) used to leave the column dark, and other levels lit a pad too few.
+
+## 2.11.0 - 2026-12-20
+
+### Added
+- Launchpad pad modes. A new "Pad mode" action switches the 8x8 grid from virtual faders
+  to a quick-select page; tap the button again (or let go, for hold buttons) to go back.
+  - Colour, focus, beam and intensity palettes and presets: each pad fires one, in Eos
+    list order from the top-left. Colour palettes are coloured from their labels.
+  - Fader pages: one pad per page, white for the current page, amber for pages that have
+    something on them. Tap a pad to jump the faders to that page.
+- Default Launchpad mapping: top 5 colour palettes, top 6 focus palettes, top 7 beam
+  palettes (tap to toggle), top 8 fader pages (hold).
+- The Pads card title shows the active mode. `--demo launchpad-mk2` can toggle modes.
+
+### Notes
+- Pages with content are found by stepping fader bank 2 through pages 1-64 in the
+  background (about 10 s, at most every 30 s), using the fader labels Eos sends.
+
+## 2.10.0 - 2026-12-20
+
+### Added
+- Launchpad bump buttons on the bottom row (faders 1-8) and the bottom side button
+  (fader 9), amber, white while held. A bumped fader's pads light to the top.
+- Virtual fader colours can be set in the Mapping editor: pick a pad, set "Fader colour"
+  and "Top pad"; the change applies to every pad of that fader.
+
+### Changed
+- Default Launchpad mapping: virtual faders now use rows 2-8 (lowest pad = 0%, then
+  in sevenths up to 100%), with bumps underneath.
+
+## 2.9.0 - 2026-12-20
+
+### Added
+- Launchpad virtual faders, as in the original Node Launchpad bridge: each grid column
+  is an Eos fader (bottom pad = 0%, then 25% ... 100%), the right-hand column is fader 9.
+  Pads light blue up to the level with a red top pad, and follow Eos.
+- New mapping action `{ strip = N }` for a column of pads (bottom to top), and
+  descending control ranges such as `button.side.8..1`. "Fader pad" in the editor.
+- Default Launchpad mapping matches the old layout: top buttons GO (green),
+  STOP/BACK (red), bank down (orange), bank up (amber).
+- Live view: a Pads card mirroring the Launchpad's lights; click a pad to press it.
+- `--demo <device>` previews any surface, e.g. `--demo launchpad-mk2`.
+
+### Changed
+- Source formatted with `cargo fmt` (standard Rust style).
+
 ## 2.8.0 - 2026-12-20
 
 ### Added

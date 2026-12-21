@@ -68,7 +68,10 @@ impl MappingSource {
     pub fn label(&self) -> String {
         match self {
             MappingSource::BuiltIn(_) => "Built-in default".into(),
-            MappingSource::File(p) => p.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default(),
+            MappingSource::File(p) => p
+                .file_stem()
+                .map(|s| s.to_string_lossy().into_owned())
+                .unwrap_or_default(),
         }
     }
 }
@@ -76,14 +79,17 @@ impl MappingSource {
 pub fn read_mapping_text(src: &MappingSource, device: &DeviceInfo) -> Result<String> {
     match src {
         MappingSource::BuiltIn(_) => Ok(device.default_mapping.to_string()),
-        MappingSource::File(p) => std::fs::read_to_string(p).with_context(|| format!("reading {}", p.display())),
+        MappingSource::File(p) => {
+            std::fs::read_to_string(p).with_context(|| format!("reading {}", p.display()))
+        }
     }
 }
 
 /// Parse and validate a mapping for a device.
 pub fn load_mapping(src: &MappingSource, device: &DeviceInfo) -> Result<Mapping> {
     let text = read_mapping_text(src, device)?;
-    let mut file = Mapping::parse(&text).with_context(|| format!("in mapping {:?}", src.label()))?;
+    let mut file =
+        Mapping::parse(&text).with_context(|| format!("in mapping {:?}", src.label()))?;
     // A built-in mapping is shared by several models of the same family.
     if matches!(src, MappingSource::BuiltIn(_)) {
         file.device = device.id.to_string();
@@ -95,13 +101,18 @@ pub fn load_mapping(src: &MappingSource, device: &DeviceInfo) -> Result<Mapping>
 /// All mapping files for a device in the user's mappings folder.
 pub fn list_mappings(device_id: &str) -> Vec<(PathBuf, MappingFile)> {
     let mut out = vec![];
-    let Ok(rd) = std::fs::read_dir(mappings_dir()) else { return out };
+    let Ok(rd) = std::fs::read_dir(mappings_dir()) else {
+        return out;
+    };
     for e in rd.flatten() {
         let p = e.path();
         if p.extension().and_then(|x| x.to_str()) != Some(MAPPING_EXT) {
             continue;
         }
-        if let Ok(f) = std::fs::read_to_string(&p).map_err(anyhow::Error::from).and_then(|t| Mapping::parse(&t)) {
+        if let Ok(f) = std::fs::read_to_string(&p)
+            .map_err(anyhow::Error::from)
+            .and_then(|t| Mapping::parse(&t))
+        {
             if family(&f.device) == family(device_id) {
                 out.push((p, f));
             }
@@ -153,6 +164,8 @@ pub fn local_ip_toward(host: &str) -> Option<std::net::IpAddr> {
     match probe(host) {
         Some(ip) if !ip.is_loopback() && !ip.is_unspecified() => Some(ip),
         // Eos on this machine: still show the LAN address in case it's useful.
-        _ => probe("192.168.255.255").or_else(|| probe("10.255.255.255")).filter(|ip| !ip.is_unspecified()),
+        _ => probe("192.168.255.255")
+            .or_else(|| probe("10.255.255.255"))
+            .filter(|ip| !ip.is_unspecified()),
     }
 }

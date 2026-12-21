@@ -38,6 +38,8 @@ pub enum Tab {
 pub enum LearnTarget {
     Existing(usize),
     New,
+    /// Recording the lock sequence: every press is added until Done.
+    LockSequence,
 }
 
 pub struct App {
@@ -63,6 +65,8 @@ pub struct App {
     pub repaint: engine::Repaint,
     /// Preview mode: animated fake data, no hardware or Eos needed.
     demo: Option<Instant>,
+    /// Demo mode: virtual fader levels set by clicking pads.
+    demo_pads: std::collections::HashMap<u32, f32>,
     pub logo: egui::TextureHandle,
     pub show_about: bool,
     pub scan: crate::discover::SharedScan,
@@ -71,7 +75,7 @@ pub struct App {
 }
 
 impl App {
-    pub fn new(cc: &eframe::CreationContext<'_>, demo: bool) -> Self {
+    pub fn new(cc: &eframe::CreationContext<'_>, demo: Option<String>) -> Self {
         apply(&cc.egui_ctx);
         let ctx = cc.egui_ctx.clone();
         let repaint: engine::Repaint = Arc::new(move || ctx.request_repaint());
@@ -96,18 +100,23 @@ impl App {
             toast: None,
             repaint,
             demo: None,
+            demo_pads: Default::default(),
             logo: {
                 let icon = logo_icon();
-                let img = egui::ColorImage::from_rgba_unmultiplied([icon.width as usize, icon.height as usize], &icon.rgba);
-                cc.egui_ctx.load_texture("logo", img, egui::TextureOptions::LINEAR)
+                let img = egui::ColorImage::from_rgba_unmultiplied(
+                    [icon.width as usize, icon.height as usize],
+                    &icon.rgba,
+                );
+                cc.egui_ctx
+                    .load_texture("logo", img, egui::TextureOptions::LINEAR)
             },
             show_about: false,
             scan: Default::default(),
             scanned_once: false,
             manual_ip: false,
         };
-        if demo {
-            app.start_demo();
+        if let Some(device) = demo {
+            app.start_demo(&device);
             return app;
         }
         app.refresh_ports();
@@ -133,19 +142,75 @@ impl App {
         self.demo.is_some() || self.bridge.as_ref().is_some_and(|b| !b.is_finished())
     }
 
-    fn start_demo(&mut self) {
-        self.settings.device = Some("xtouch-compact".into());
-        self.settings.midi_in = Some("X-TOUCH COMPACT (demo)".into());
+    /// Press and release a control from the screen (pad grid clicks).
+    pub fn press_control(&mut self, control: &str) {
+        use crate::devices::{ControlEvent, EventKind};
+        if let Some(b) = &self.bridge {
+            for kind in [EventKind::Press, EventKind::Release] {
+                b.send(Command::Control(ControlEvent {
+                    control: control.to_string(),
+                    kind,
+                }));
+            }
+            return;
+        }
+        // Demo: move the virtual fader the pad belongs to.
+        let step = self
+            .mapping
+            .as_ref()
+            .and_then(|m| m.bindings.iter().find(|b| b.control == control))
+            .map(|b| b.action.clone());
+        if let Some(crate::mapping::Action::Mode { mode, .. }) = &step {
+            // Demo: clicking a mode button toggles it (holds can't be held with a click).
+            let mut st = lock(&self.status);
+            st.pad_mode = if st.pad_mode == *mode {
+                String::new()
+            } else {
+                mode.clone()
+            };
+            return;
+        }
+        if !lock(&self.status).pad_mode.is_empty() {
+            return;
+        }
+        if let Some(crate::mapping::Action::FaderStep { fader, step, steps }) = step {
+            let (level, _) = crate::mapping::Action::step_levels(step, steps);
+            if let Some(f) = lock(&self.status).faders.get_mut(fader as usize - 1) {
+                f.level = level;
+                f.touched = Some(Instant::now());
+            }
+            self.demo_pads.insert(fader, level);
+        }
+    }
+
+    fn start_demo(&mut self, device: &str) {
+        let info = crate::devices::find(device)
+            .or_else(|| crate::devices::find("xtouch-compact"))
+            .expect("built-in device");
+        self.settings.device = Some(info.id.into());
+        self.settings.midi_in = Some(format!("{} (demo)", info.name));
         self.settings.midi_out = self.settings.midi_in.clone();
         self.load_mapping();
         self.demo = Some(Instant::now());
         let mut st = lock(&self.status);
         st.running = true;
-        st.device_name = "Behringer X-Touch Compact".into();
+        st.device_name = info.name.into();
         st.eos_target = "10.101.100.101:8082".into();
         st.faders = vec![Default::default(); 10];
         st.page = 2;
-        for (i, t) in ["Starting demo mode", "OSC: sending to 10.101.100.101:8082, listening on 8081", "Eos is talking to us", "Selection: 4 channel(s)", "Fader page 2", "Bump 3 on (was 40%)", "Bump 3 off, back to 40%", "Key go_0"].iter().enumerate() {
+        for (i, t) in [
+            "Starting demo mode",
+            "OSC: sending to 10.101.100.101:8082, listening on 8081",
+            "Eos is talking to us",
+            "Selection: 4 channel(s)",
+            "Fader page 2",
+            "Bump 3 on (was 40%)",
+            "Bump 3 off, back to 40%",
+            "Key go_0",
+        ]
+        .iter()
+        .enumerate()
+        {
             st.push_log(if i < 3 { LogKind::Info } else { LogKind::Event }, *t);
         }
     }
@@ -169,24 +234,130 @@ impl App {
             }
         }
         let p = |x: f32| (x.sin() * 0.5 + 0.5).clamp(0.0, 1.0);
-        for (k, v) in [("pan", 0.42 + 0.1 * (t * 0.5).sin()), ("tilt", 0.67), ("zoom", 0.35), ("color/hue", p(t * 0.2)), ("color/sat", 0.8), ("ctc", 0.55)] {
+        for (k, v) in [
+            ("pan", 0.42 + 0.1 * (t * 0.5).sin()),
+            ("tilt", 0.67),
+            ("zoom", 0.35),
+            ("color/hue", p(t * 0.2)),
+            ("color/sat", 0.8),
+            ("ctc", 0.55),
+        ] {
             st.params.insert(k.into(), v);
+        }
+        if let Some(m) = &self.mapping {
+            // Launchpad demo: pads show the virtual faders, buttons their colours.
+            for (i, f) in st.faders.iter_mut().enumerate() {
+                if let Some(l) = self.demo_pads.get(&(i as u32 + 1)) {
+                    f.level = *l;
+                }
+            }
+            let levels: Vec<f32> = st.faders.iter().map(|f| f.level).collect();
+            for b in &m.bindings {
+                if let (Some(c), false) = (
+                    b.color,
+                    matches!(b.action, crate::mapping::Action::FaderStep { .. }),
+                ) {
+                    st.surface.insert(b.control.clone(), c);
+                }
+            }
+            for (i, l) in levels.iter().enumerate() {
+                for (c, v) in crate::engine::strip_colours(m, i as u32 + 1, *l) {
+                    st.surface.insert(c, v);
+                }
+            }
+        }
+        if let (Some(m), false) = (&self.mapping, st.pad_mode.is_empty()) {
+            // Demo modes: a few palettes, or fader pages 1-6 and 9 with content.
+            let mode = st.pad_mode.clone();
+            let cp = [5, 9, 13, 16, 36, 45, 48, 53, 3, 3, 96, 17];
+            for slot in 0..64u32 {
+                let colour = match mode.as_str() {
+                    "pages" if slot + 1 == st.page as u32 => 3,
+                    "pages" if slot < 6 || slot == 8 => 96,
+                    "pages" => 0,
+                    "cp" => cp.get(slot as usize).copied().unwrap_or(0),
+                    "fp" if slot < 10 => 36,
+                    "bp" if slot < 7 => 90,
+                    _ => 0,
+                };
+                st.surface
+                    .insert(format!("pad.{}.{}", 8 - slot / 8, slot % 8 + 1), colour);
+            }
+            for b in &m.bindings {
+                if let crate::mapping::Action::Mode { mode: bm, .. } = &b.action {
+                    if *bm == mode {
+                        st.surface
+                            .insert(b.control.clone(), b.color_active.unwrap_or(3));
+                    }
+                }
+            }
+        }
+        if let (Some(m), true) = (&self.mapping, st.locked) {
+            let cfg = &m.file.lock;
+            st.surface_rgb =
+                crate::engine::surface_lock::icon_frame(&cfg.rgb_stops(), cfg.speed, t)
+                    .into_iter()
+                    .collect();
         }
         st.cue_active = crate::eos::parse_cue_text("1/12 Act 1 Sunrise 5.0 100%");
         st.cue_pending = crate::eos::parse_cue_text("1/13 Storm builds 8.0");
         st.cue_progress = Some(((t * 0.15) % 1.2).min(1.0));
-        for (k, v) in [("pan", format!("{:.1}", -40.0 + 30.0 * (t * 0.5).sin())), ("tilt", "62.0".into()), ("zoom", "24".into()), ("color/hue", format!("{:.0}", p(t * 0.2) * 360.0)), ("color/sat", "80".into()), ("ctc", "3200".into())] {
+        for (k, v) in [
+            ("pan", format!("{:.1}", -40.0 + 30.0 * (t * 0.5).sin())),
+            ("tilt", "62.0".into()),
+            ("zoom", "24".into()),
+            ("color/hue", format!("{:.0}", p(t * 0.2) * 360.0)),
+            ("color/sat", "80".into()),
+            ("ctc", "3200".into()),
+        ] {
             st.param_text.insert(k.into(), v);
         }
         if st.activity.is_empty() || ((t * 10.0) as u32).is_multiple_of(25) {
-            let controls = ["fader.7", "encoder.right.1", "button.fader.3", "note.54", "encoder.top.3", "note.50"];
+            let pads = self
+                .settings
+                .device
+                .as_deref()
+                .is_some_and(|d| d.starts_with("launchpad"));
+            let controls = if pads {
+                [
+                    "pad.4.3",
+                    "button.top.1",
+                    "pad.6.7",
+                    "button.side.3",
+                    "pad.1.5",
+                    "button.top.4",
+                ]
+            } else {
+                [
+                    "fader.7",
+                    "encoder.right.1",
+                    "button.fader.3",
+                    "note.54",
+                    "encoder.top.3",
+                    "note.50",
+                ]
+            };
             let c = controls[(t as usize / 2) % controls.len()];
             st.activity.insert(c.into(), now);
-            let kind = if c.starts_with("fader") { crate::devices::EventKind::Absolute(0.55) } else if c.starts_with("encoder") { crate::devices::EventKind::Encoder(65) } else { crate::devices::EventKind::Press };
-            st.last_control = Some((crate::devices::ControlEvent { control: c.into(), kind }, now));
+            let kind = if c.starts_with("fader") {
+                crate::devices::EventKind::Absolute(0.55)
+            } else if c.starts_with("encoder") {
+                crate::devices::EventKind::Encoder(65)
+            } else {
+                crate::devices::EventKind::Press
+            };
+            st.last_control = Some((
+                crate::devices::ControlEvent {
+                    control: c.into(),
+                    kind,
+                },
+                now,
+            ));
         }
         for c in ["fader.2", "note.53", "encoder.right.2", "note.13"] {
-            st.activity.entry(c.into()).or_insert(now - Duration::from_secs(5));
+            st.activity
+                .entry(c.into())
+                .or_insert(now - Duration::from_secs(5));
         }
     }
 
@@ -214,7 +385,8 @@ impl App {
 
     pub fn fill_missing_ports(&mut self) {
         let Some(d) = self.device() else { return };
-        let missing = |p: &Option<String>, list: &[String]| p.as_ref().is_none_or(|p| !list.contains(p));
+        let missing =
+            |p: &Option<String>, list: &[String]| p.as_ref().is_none_or(|p| !list.contains(p));
         if missing(&self.settings.midi_in, &self.ports_in) {
             if let Some(p) = midi::best_port(&self.ports_in, &d) {
                 self.settings.midi_in = Some(p);
@@ -305,7 +477,11 @@ impl App {
             st.quit_requested = false;
         }
         self.learn = None;
-        self.bridge = Some(engine::start(cfg, self.status.clone(), self.repaint.clone()));
+        self.bridge = Some(engine::start(
+            cfg,
+            self.status.clone(),
+            self.repaint.clone(),
+        ));
         self.running_settings = Some(self.settings.clone());
         self.save_settings();
     }
@@ -335,7 +511,10 @@ impl App {
 
     pub fn begin_learn(&mut self, target: LearnTarget) {
         if !self.is_running() {
-            self.toast("Start the bridge first so the app can hear your surface", ACCENT);
+            self.toast(
+                "Start the bridge first so the app can hear your surface",
+                ACCENT,
+            );
             return;
         }
         self.learn = Some(target);
@@ -345,7 +524,10 @@ impl App {
 
     pub fn start_calibration(&mut self) {
         if !self.is_running() {
-            self.toast("Start the bridge first so the app can hear your faders", ACCENT);
+            self.toast(
+                "Start the bridge first so the app can hear your faders",
+                ACCENT,
+            );
             return;
         }
         self.cancel_learn();
@@ -362,7 +544,9 @@ impl App {
             st.learn = false;
             std::mem::take(&mut st.raw_seen)
         };
-        let Some(m) = self.mapping.as_mut() else { return };
+        let Some(m) = self.mapping.as_mut() else {
+            return;
+        };
         let motor_faders: Vec<String> = m
             .bindings
             .iter()
@@ -381,13 +565,35 @@ impl App {
             }
         }
         if done.is_empty() {
-            self.toast("Didn't see a full fader move. Try again, moving each fader end to end.", RED);
+            self.toast(
+                "Didn't see a full fader move. Try again, moving each fader end to end.",
+                RED,
+            );
             return;
         }
         done.sort();
         self.mapping_dirty = true;
         self.push_mapping_live();
-        self.toast(format!("Calibrated {}. Save the mapping to keep it.", done.join(", ")), GREEN);
+        self.toast(
+            format!(
+                "Calibrated {}. Save the mapping to keep it.",
+                done.join(", ")
+            ),
+            GREEN,
+        );
+    }
+
+    /// Lock or unlock the surface from the app.
+    pub fn set_lock(&mut self, on: bool) {
+        if let Some(b) = &self.bridge {
+            b.send(Command::SetLock(on));
+        } else if self.demo.is_some() {
+            let mut st = lock(&self.status);
+            st.locked = on;
+            if !on {
+                st.surface_rgb.clear();
+            }
+        }
     }
 
     pub fn cancel_learn(&mut self) {
@@ -397,8 +603,21 @@ impl App {
 
     fn poll_learn(&mut self, st: &Status) {
         let Some(target) = self.learn else { return };
-        let Some((ev, at)) = &st.last_control else { return };
+        let Some((ev, at)) = &st.last_control else {
+            return;
+        };
         if *at <= self.learn_since {
+            return;
+        }
+        if target == LearnTarget::LockSequence {
+            self.learn_since = *at;
+            if ev.kind == crate::devices::EventKind::Press {
+                if let Some(m) = self.mapping.as_mut() {
+                    m.file.lock.sequence.push(ev.control.clone());
+                    self.mapping_dirty = true;
+                }
+                self.push_mapping_live();
+            }
             return;
         }
         let ev = ev.clone();
@@ -410,7 +629,11 @@ impl App {
         ui.horizontal(|ui| {
             ui.add_space(4.0);
             // Logo
-            let logo = ui.add(egui::Image::new(&self.logo).fit_to_exact_size(egui::vec2(32.0, 32.0)).sense(egui::Sense::click()));
+            let logo = ui.add(
+                egui::Image::new(&self.logo)
+                    .fit_to_exact_size(egui::vec2(32.0, 32.0))
+                    .sense(egui::Sense::click()),
+            );
             if logo.on_hover_text("About Eos Bridge").clicked() {
                 self.show_about = true;
             }
@@ -450,6 +673,17 @@ impl App {
                 widgets::pill(ui, ACCENT, &format!("Page {}", st.page), "", false);
                 let sel = if st.selected > 0 { BLUE } else { FAINT };
                 widgets::pill(ui, sel, &format!("{} selected", st.selected), "", false);
+                let (lc, ltxt, ldetail) = if st.locked {
+                    (RED, "🔒 Locked", "")
+                } else {
+                    (FAINT, "🔓 Unlocked", "")
+                };
+                let lock_pill = widgets::pill(ui, lc, ltxt, ldetail, st.locked)
+                    .interact(egui::Sense::click())
+                    .on_hover_text("Lock the surface: faders, pads and buttons do nothing until unlocked. Set the button sequence in Mapping.");
+                if lock_pill.clicked() {
+                    self.set_lock(!st.locked);
+                }
             }
 
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -461,7 +695,8 @@ impl App {
                 } else if widgets::big_button(ui, "▶  START", GREEN).clicked() {
                     self.start();
                 }
-                if self.needs_restart() && widgets::big_button(ui, "⟳  RESTART", ACCENT).clicked() {
+                if self.needs_restart() && widgets::big_button(ui, "⟳  RESTART", ACCENT).clicked()
+                {
                     self.start();
                 }
             });
@@ -478,12 +713,16 @@ impl App {
         ];
         for (tab, icon, name) in items {
             let selected = self.tab == tab;
-            let (rect, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 40.0), egui::Sense::click());
+            let (rect, resp) = ui
+                .allocate_exact_size(egui::vec2(ui.available_width(), 40.0), egui::Sense::click());
             let p = ui.painter();
             if selected {
                 p.rect_filled(rect, CornerRadius::same(10), CARD_HI);
                 p.rect_filled(
-                    egui::Rect::from_min_size(rect.left_top() + egui::vec2(0.0, 9.0), egui::vec2(3.0, 22.0)),
+                    egui::Rect::from_min_size(
+                        rect.left_top() + egui::vec2(0.0, 9.0),
+                        egui::vec2(3.0, 22.0),
+                    ),
                     CornerRadius::same(2),
                     ACCENT,
                 );
@@ -491,8 +730,20 @@ impl App {
                 p.rect_filled(rect, CornerRadius::same(10), CARD);
             }
             let col = if selected { TEXT } else { DIM };
-            p.text(rect.left_center() + egui::vec2(18.0, 0.0), egui::Align2::LEFT_CENTER, icon, egui::FontId::proportional(16.0), if selected { ACCENT } else { col });
-            p.text(rect.left_center() + egui::vec2(44.0, 0.0), egui::Align2::LEFT_CENTER, name, egui::FontId::proportional(15.0), col);
+            p.text(
+                rect.left_center() + egui::vec2(18.0, 0.0),
+                egui::Align2::LEFT_CENTER,
+                icon,
+                egui::FontId::proportional(16.0),
+                if selected { ACCENT } else { col },
+            );
+            p.text(
+                rect.left_center() + egui::vec2(44.0, 0.0),
+                egui::Align2::LEFT_CENTER,
+                name,
+                egui::FontId::proportional(15.0),
+                col,
+            );
             if resp.clicked() {
                 self.tab = tab;
             }
@@ -500,13 +751,26 @@ impl App {
         }
         ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
             ui.add_space(12.0);
-            let (rect, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 40.0), egui::Sense::click());
+            let (rect, resp) = ui
+                .allocate_exact_size(egui::vec2(ui.available_width(), 40.0), egui::Sense::click());
             let p = ui.painter();
             if resp.hovered() {
                 p.rect_filled(rect, CornerRadius::same(10), CARD);
             }
-            p.text(rect.left_center() + egui::vec2(18.0, 0.0), egui::Align2::LEFT_CENTER, "ⓘ", egui::FontId::proportional(16.0), DIM);
-            p.text(rect.left_center() + egui::vec2(44.0, 0.0), egui::Align2::LEFT_CENTER, "About", egui::FontId::proportional(15.0), DIM);
+            p.text(
+                rect.left_center() + egui::vec2(18.0, 0.0),
+                egui::Align2::LEFT_CENTER,
+                "ⓘ",
+                egui::FontId::proportional(16.0),
+                DIM,
+            );
+            p.text(
+                rect.left_center() + egui::vec2(44.0, 0.0),
+                egui::Align2::LEFT_CENTER,
+                "About",
+                egui::FontId::proportional(15.0),
+                DIM,
+            );
             if resp.clicked() {
                 self.show_about = true;
             }
@@ -527,20 +791,23 @@ impl App {
     fn log_view(&self, ui: &mut egui::Ui, st: &Status) {
         widgets::screen_title(ui, "Log", "Everything the bridge has done this session.");
         widgets::card(ui, "", |ui| {
-            egui::ScrollArea::vertical().stick_to_bottom(true).auto_shrink([false, false]).show(ui, |ui| {
-                for l in &st.log {
-                    let col = match l.kind {
-                        LogKind::Info => TEXT,
-                        LogKind::Event => DIM,
-                        LogKind::Warn => ACCENT,
-                        LogKind::Error => RED,
-                    };
-                    ui.horizontal(|ui| {
-                        ui.label(RichText::new(&l.time).monospace().color(FAINT));
-                        ui.label(RichText::new(&l.text).monospace().color(col));
-                    });
-                }
-            });
+            egui::ScrollArea::vertical()
+                .stick_to_bottom(true)
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    for l in &st.log {
+                        let col = match l.kind {
+                            LogKind::Info => TEXT,
+                            LogKind::Event => DIM,
+                            LogKind::Warn => ACCENT,
+                            LogKind::Error => RED,
+                        };
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new(&l.time).monospace().color(FAINT));
+                            ui.label(RichText::new(&l.text).monospace().color(col));
+                        });
+                    }
+                });
         });
     }
 }
@@ -572,21 +839,37 @@ impl eframe::App for App {
         ui.ctx().request_repaint_after(Duration::from_millis(500));
 
         egui::Panel::top("top")
-            .frame(egui::Frame::new().fill(PANEL).inner_margin(egui::Margin::symmetric(14, 12)))
+            .frame(
+                egui::Frame::new()
+                    .fill(PANEL)
+                    .inner_margin(egui::Margin::symmetric(14, 12)),
+            )
             .show_separator_line(false)
             .show(ui, |ui| self.top_bar(ui, &st));
         egui::Panel::bottom("footer")
-            .frame(egui::Frame::new().fill(PANEL).inner_margin(egui::Margin::symmetric(14, 6)))
+            .frame(
+                egui::Frame::new()
+                    .fill(PANEL)
+                    .inner_margin(egui::Margin::symmetric(14, 6)),
+            )
             .show_separator_line(false)
             .show(ui, |ui| self.footer(ui, &st));
         egui::Panel::left("nav")
             .exact_size(170.0)
             .resizable(false)
-            .frame(egui::Frame::new().fill(PANEL).inner_margin(egui::Margin::symmetric(10, 0)))
+            .frame(
+                egui::Frame::new()
+                    .fill(PANEL)
+                    .inner_margin(egui::Margin::symmetric(10, 0)),
+            )
             .show_separator_line(false)
             .show(ui, |ui| self.nav(ui));
         egui::CentralPanel::default()
-            .frame(egui::Frame::new().fill(BG).inner_margin(egui::Margin::same(22)))
+            .frame(
+                egui::Frame::new()
+                    .fill(BG)
+                    .inner_margin(egui::Margin::same(22)),
+            )
             .show(ui, |ui| match self.tab {
                 Tab::Live => live::show(self, ui, &st),
                 Tab::Mapping => mapping_view::show(self, ui, &st),
@@ -613,7 +896,9 @@ impl eframe::App for App {
                             .stroke(Stroke::new(1.0, col.gamma_multiply(alpha)))
                             .corner_radius(CornerRadius::same(10))
                             .inner_margin(egui::Margin::symmetric(16, 10))
-                            .show(ui, |ui| ui.label(RichText::new(text).color(TEXT.gamma_multiply(alpha))));
+                            .show(ui, |ui| {
+                                ui.label(RichText::new(text).color(TEXT.gamma_multiply(alpha)))
+                            });
                     });
                 ui.ctx().request_repaint();
             }
@@ -628,7 +913,7 @@ impl Drop for App {
     }
 }
 
-pub fn run(demo: bool) -> eframe::Result {
+pub fn run(demo: Option<String>) -> eframe::Result {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("Eos Bridge")
@@ -639,5 +924,9 @@ pub fn run(demo: bool) -> eframe::Result {
             .with_app_id("eos-bridge"), // must match desktop_entry::APP_ID
         ..Default::default()
     };
-    eframe::run_native("Eos Bridge", options, Box::new(move |cc| Ok(Box::new(App::new(cc, demo)))))
+    eframe::run_native(
+        "Eos Bridge",
+        options,
+        Box::new(move |cc| Ok(Box::new(App::new(cc, demo)))),
+    )
 }

@@ -54,7 +54,9 @@ pub fn targets() -> (Vec<(Ipv4Addr, bool)>, Vec<String>) {
     let mut nets = vec![];
     let ifaces = if_addrs::get_if_addrs().unwrap_or_default();
     for iface in ifaces {
-        let if_addrs::IfAddr::V4(v4) = iface.addr else { continue };
+        let if_addrs::IfAddr::V4(v4) = iface.addr else {
+            continue;
+        };
         let ip = v4.ip;
         if ip.is_loopback() || !(ip.is_private() || ip.is_link_local()) {
             continue;
@@ -64,7 +66,12 @@ pub fn targets() -> (Vec<(Ipv4Addr, bool)>, Vec<String>) {
         let mask = u32::MAX << (32 - prefix);
         let net = u32::from(ip) & mask;
         let size = (!mask).min(MAX_HOSTS_PER_NET + 1);
-        nets.push(format!("{}/{} ({})", Ipv4Addr::from(net), prefix, iface.name));
+        nets.push(format!(
+            "{}/{} ({})",
+            Ipv4Addr::from(net),
+            prefix,
+            iface.name
+        ));
         for h in 1..size {
             let addr = Ipv4Addr::from(net + h);
             if !hosts.iter().any(|(a, _)| *a == addr) {
@@ -77,8 +84,14 @@ pub fn targets() -> (Vec<(Ipv4Addr, bool)>, Vec<String>) {
 
 /// Ask one address whether it's an Eos console. `None` if nothing is listening.
 pub async fn probe(addr: SocketAddr) -> Option<Option<String>> {
-    let mut stream = tokio::time::timeout(CONNECT_TIMEOUT, TcpStream::connect(addr)).await.ok()?.ok()?;
-    let req = OscPacket::Message(OscMessage { addr: "/eos/get/version".into(), args: vec![] });
+    let mut stream = tokio::time::timeout(CONNECT_TIMEOUT, TcpStream::connect(addr))
+        .await
+        .ok()?
+        .ok()?;
+    let req = OscPacket::Message(OscMessage {
+        addr: "/eos/get/version".into(),
+        args: vec![],
+    });
     let bytes = encoder::encode(&req).ok()?;
     if stream.write_all(&frame(&bytes, false)).await.is_err() {
         return Some(None);
@@ -127,10 +140,17 @@ pub fn start(state: SharedScan, repaint: crate::engine::Repaint) {
         if s.running {
             return;
         }
-        *s = ScanState { running: true, ..Default::default() };
+        *s = ScanState {
+            running: true,
+            ..Default::default()
+        };
     }
     std::thread::spawn(move || {
-        let rt = match tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build() {
+        let rt = match tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+        {
             Ok(rt) => rt,
             Err(e) => {
                 let mut s = lock(&state);
@@ -161,7 +181,11 @@ pub fn start(state: SharedScan, repaint: crate::engine::Repaint) {
                     if let Some(version) = result {
                         // Only list things that really answered like Eos.
                         if version.is_some() {
-                            s.found.push(Console { ip: IpAddr::V4(ip), version, this_computer });
+                            s.found.push(Console {
+                                ip: IpAddr::V4(ip),
+                                version,
+                                this_computer,
+                            });
                             s.found.sort_by_key(|c| (!c.this_computer, c.ip));
                         }
                     }

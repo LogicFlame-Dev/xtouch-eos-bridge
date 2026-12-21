@@ -29,11 +29,31 @@ use crate::mapping::{EosConfig, Transport};
 pub enum EosEvent {
     /// A fader level pushed by Eos, normalised to 0..1.
     FaderLevel { bank: u32, index: u32, level: f32 },
+    /// A fader's label (sent when a fader bank changes page). Empty = nothing on it.
+    FaderName {
+        bank: u32,
+        #[allow(dead_code)]
+        index: u32,
+        name: String,
+    },
+    /// How many palettes / presets of a kind (`cp`, `fp`, `bp`, `ip`, `preset`) exist.
+    PaletteCount { kind: String, count: u32 },
+    /// One palette / preset: its list position, number and label.
+    Palette {
+        kind: String,
+        index: u32,
+        number: String,
+        label: String,
+    },
     /// A parameter of the current selection, e.g. `pan` or `color/hue`, 0..1.
     Param { path: String, value: f32 },
     /// One of the encoder wheels Eos shows for the current selection, e.g.
     /// index 3, label "Hue  [120]". An empty label means the wheel went away.
-    Wheel { index: u32, label: String, value: Option<f32> },
+    Wheel {
+        index: u32,
+        label: String,
+        value: Option<f32>,
+    },
     /// Number of channels currently selected.
     SelectedCount(u32),
     /// The selection as Eos shows it ("1-5 [..] Desc"), empty when nothing is
@@ -41,6 +61,8 @@ pub enum EosEvent {
     ActiveChan(String),
     /// Text Eos shows for the active or pending cue, e.g. "1/5 Opening 3.0 100%".
     CueText { pending: bool, text: String },
+    /// The console was locked or unlocked (`/eos/out/event/locked`).
+    Locked(bool),
     /// How far the active cue has run, 0..1.
     CueProgress(f32),
     /// A TCP connection to Eos was (re)established: subscribe again.
@@ -52,8 +74,13 @@ pub enum EosEvent {
 }
 
 enum Link {
-    Udp { sock: Arc<UdpSocket>, target: SocketAddr },
-    Tcp { out: mpsc::UnboundedSender<Vec<u8>> },
+    Udp {
+        sock: Arc<UdpSocket>,
+        target: SocketAddr,
+    },
+    Tcp {
+        out: mpsc::UnboundedSender<Vec<u8>>,
+    },
 }
 
 pub struct EosClient {
@@ -109,9 +136,18 @@ impl EosClient {
             }
         });
 
-        let local = sock.local_addr().map(|a| a.port()).unwrap_or(cfg.listen_port);
+        let local = sock
+            .local_addr()
+            .map(|a| a.port())
+            .unwrap_or(cfg.listen_port);
         let describe = format!("UDP: sending to {target}, listening on {local}");
-        Ok((Self { link: Link::Udp { sock, target }, describe }, rx))
+        Ok((
+            Self {
+                link: Link::Udp { sock, target },
+                describe,
+            },
+            rx,
+        ))
     }
 
     fn connect_tcp(cfg: &EosConfig) -> (Self, mpsc::UnboundedReceiver<EosEvent>) {
@@ -119,9 +155,18 @@ impl EosClient {
         let (out_tx, out_rx) = mpsc::unbounded_channel();
         let slip = cfg.transport == Transport::TcpSlip;
         let addr = format!("{}:{}", cfg.host, cfg.tcp_port);
-        let describe = format!("TCP {}: connecting to {addr}", if slip { "SLIP" } else { "OSC 1.0" });
+        let describe = format!(
+            "TCP {}: connecting to {addr}",
+            if slip { "SLIP" } else { "OSC 1.0" }
+        );
         tokio::spawn(tcp_loop(addr, slip, cfg.user, ev_tx, out_rx));
-        (Self { link: Link::Tcp { out: out_tx }, describe }, ev_rx)
+        (
+            Self {
+                link: Link::Tcp { out: out_tx },
+                describe,
+            },
+            ev_rx,
+        )
     }
 
     pub fn describe(&self) -> &str {
@@ -130,7 +175,10 @@ impl EosClient {
 
     pub async fn send(&self, addr: &str, args: Vec<OscType>) {
         trace!("OSC -> {addr} {args:?}");
-        let packet = OscPacket::Message(OscMessage { addr: addr.to_string(), args });
+        let packet = OscPacket::Message(OscMessage {
+            addr: addr.to_string(),
+            args,
+        });
         let bytes = match encoder::encode(&packet) {
             Ok(b) => b,
             Err(e) => {
@@ -239,7 +287,9 @@ async fn tcp_loop(
             Ok(Ok(s)) => s,
             Ok(Err(e)) => {
                 if !announced_failure {
-                    let _ = events.send(EosEvent::Disconnected(format!("can't reach Eos at {addr}: {e}")));
+                    let _ = events.send(EosEvent::Disconnected(format!(
+                        "can't reach Eos at {addr}: {e}"
+                    )));
                     announced_failure = true;
                 }
                 tokio::time::sleep(Duration::from_secs(2)).await;
@@ -247,7 +297,9 @@ async fn tcp_loop(
             }
             Err(_) => {
                 if !announced_failure {
-                    let _ = events.send(EosEvent::Disconnected(format!("timed out connecting to Eos at {addr}")));
+                    let _ = events.send(EosEvent::Disconnected(format!(
+                        "timed out connecting to Eos at {addr}"
+                    )));
                     announced_failure = true;
                 }
                 continue;
@@ -296,7 +348,9 @@ async fn tcp_loop(
                 },
             }
         };
-        let _ = events.send(EosEvent::Disconnected(format!("lost Eos at {addr}: {reason}")));
+        let _ = events.send(EosEvent::Disconnected(format!(
+            "lost Eos at {addr}: {reason}"
+        )));
         tokio::time::sleep(Duration::from_secs(1)).await;
     }
 }
@@ -318,8 +372,27 @@ pub mod cmd {
     pub fn fader_bank_config(bank: u32, count: u32) -> OscMessage {
         m(format!("/eos/fader/{bank}/config/{count}"), vec![])
     }
+    /// Set up (or jump) a fader bank straight to `page`.
+    pub fn fader_bank_page(bank: u32, page: u32, count: u32) -> OscMessage {
+        m(format!("/eos/fader/{bank}/config/{page}/{count}"), vec![])
+    }
+    /// How many palettes / presets of a kind exist (answered on `/eos/out/get/<kind>/count`).
+    pub fn palette_count(kind: &str) -> OscMessage {
+        m(format!("/eos/get/{kind}/count"), vec![])
+    }
+    /// Details of the palette at list position `index` (0-based).
+    pub fn palette_at(kind: &str, index: u32) -> OscMessage {
+        m(format!("/eos/get/{kind}/index/{index}"), vec![])
+    }
+    /// Fire palette / preset `number` on the selection.
+    pub fn palette_fire(kind: &str, number: &str) -> OscMessage {
+        m(format!("/eos/{kind}/{number}/fire"), vec![])
+    }
     pub fn set_fader(bank: u32, index: u32, level01: f32) -> OscMessage {
-        m(format!("/eos/fader/{bank}/{index}"), vec![OscType::Float(level01.clamp(0.0, 1.0))])
+        m(
+            format!("/eos/fader/{bank}/{index}"),
+            vec![OscType::Float(level01.clamp(0.0, 1.0))],
+        )
     }
     pub fn fader_page(bank: u32, delta: i32) -> OscMessage {
         m(format!("/eos/fader/{bank}/page/{delta}"), vec![])
@@ -329,7 +402,10 @@ pub mod cmd {
     }
     /// `value01` is 0..1; Eos expects a percentage.
     pub fn set_param(path: &str, value01: f32) -> OscMessage {
-        m(format!("/eos/param/{path}"), vec![OscType::Float(value01.clamp(0.0, 1.0) * 100.0)])
+        m(
+            format!("/eos/param/{path}"),
+            vec![OscType::Float(value01.clamp(0.0, 1.0) * 100.0)],
+        )
     }
     /// Turn an Eos encoder wheel by `ticks` (relative, like the console's own
     /// encoders), so the value moves from wherever it is now and never jumps.
@@ -343,14 +419,20 @@ pub mod cmd {
             other => other,
         };
         let mode = if fine { "fine" } else { "coarse" };
-        m(format!("/eos/wheel/{mode}/{name}"), vec![OscType::Int(ticks)])
+        m(
+            format!("/eos/wheel/{mode}/{name}"),
+            vec![OscType::Int(ticks)],
+        )
     }
     /// Turn the wheel Eos lists at `index` for the current selection
     /// (from `/eos/out/active/wheel/<index>`). Works for every parameter the
     /// selection has, whatever Eos calls it.
     pub fn active_wheel(index: u32, ticks: i32, fine: bool) -> OscMessage {
         let mode = if fine { "fine" } else { "coarse" };
-        m(format!("/eos/active/wheel/{mode}/{index}"), vec![OscType::Int(ticks)])
+        m(
+            format!("/eos/active/wheel/{mode}/{index}"),
+            vec![OscType::Int(ticks)],
+        )
     }
     /// Ask for the OSC user's selected channels (answered on `/eos/out/get/chans`).
     pub fn get_selected_count() -> OscMessage {
@@ -362,16 +444,25 @@ pub mod cmd {
         m("/eos/user".into(), vec![OscType::Int(user as i32)])
     }
     pub fn sub_level(sub: u32, level01: f32) -> OscMessage {
-        m(format!("/eos/sub/{sub}"), vec![OscType::Float(level01.clamp(0.0, 1.0))])
+        m(
+            format!("/eos/sub/{sub}"),
+            vec![OscType::Float(level01.clamp(0.0, 1.0))],
+        )
     }
     pub fn sub_fire(sub: u32, down: bool) -> OscMessage {
-        m(format!("/eos/sub/{sub}/fire"), vec![OscType::Float(if down { 1.0 } else { 0.0 })])
+        m(
+            format!("/eos/sub/{sub}/fire"),
+            vec![OscType::Float(if down { 1.0 } else { 0.0 })],
+        )
     }
     pub fn macro_fire(number: u32) -> OscMessage {
         m("/eos/macro/fire".into(), vec![OscType::Int(number as i32)])
     }
     pub fn new_command(text: &str) -> OscMessage {
-        m("/eos/newcmd".into(), vec![OscType::String(text.to_string())])
+        m(
+            "/eos/newcmd".into(),
+            vec![OscType::String(text.to_string())],
+        )
     }
 }
 
@@ -404,7 +495,26 @@ pub fn parse(msg: &OscMessage, user: u32) -> Option<EosEvent> {
     let a = msg.addr.as_str();
 
     // Fader levels: /eos/fader/<bank>/<index> or /eos/out/fader/<bank>/<index>
-    if let Some(rest) = a.strip_prefix("/eos/out/fader/").or_else(|| a.strip_prefix("/eos/fader/")) {
+    if let Some(rest) = a
+        .strip_prefix("/eos/out/fader/")
+        .or_else(|| a.strip_prefix("/eos/fader/"))
+    {
+        // Labels: /eos/fader/<bank>/<index>/name = "Cue 1/2"
+        if let Some(r) = rest.strip_suffix("/name") {
+            let mut parts = r.split('/');
+            if let (Some(Ok(bank)), Some(Ok(index)), None) = (
+                parts.next().map(str::parse),
+                parts.next().map(str::parse),
+                parts.next(),
+            ) {
+                let name = match msg.args.first() {
+                    Some(OscType::String(s)) => s.trim().to_string(),
+                    _ => String::new(),
+                };
+                return Some(EosEvent::FaderName { bank, index, name });
+            }
+            return None;
+        }
         let mut parts = rest.split('/');
         if let (Some(b), Some(i), None) = (parts.next(), parts.next(), parts.next()) {
             if let (Ok(bank), Ok(index)) = (b.parse(), i.parse()) {
@@ -415,6 +525,17 @@ pub fn parse(msg: &OscMessage, user: u32) -> Option<EosEvent> {
             }
         }
         return None;
+    }
+
+    // Console lockout: /eos/out/event/locked = 1 (locked) or 0 (unlocked).
+    if a == "/eos/out/event/locked" {
+        let on = match msg.args.first() {
+            None => true,
+            Some(OscType::Bool(b)) => *b,
+            Some(OscType::String(s)) => matches!(s.trim(), "1" | "true" | "True" | "locked"),
+            Some(_) => arg_f32(msg, 0).is_some_and(|v| v > 0.5),
+        };
+        return Some(EosEvent::Locked(on));
     }
 
     // Active (selected) channels as text, e.g. "41 [0] Desc @ 773" or "1-5, 8 [..]".
@@ -431,8 +552,40 @@ pub fn parse(msg: &OscMessage, user: u32) -> Option<EosEvent> {
         return Some(EosEvent::SelectedCount(count_channels(text)));
     }
 
+    // Palettes and presets: /eos/out/get/<kind>/count and
+    // /eos/out/get/<kind>/<number>/list/<arg index>/<arg count> = index, uid, label, ...
+    if let Some(rest) = a.strip_prefix("/eos/out/get/") {
+        let parts: Vec<&str> = rest.split('/').collect();
+        if let Some(kind) = parts.first().filter(|k| PALETTE_KINDS.contains(k)) {
+            if parts.len() == 2 && parts[1] == "count" {
+                let count = arg_f32(msg, 0)?.max(0.0) as u32;
+                return Some(EosEvent::PaletteCount {
+                    kind: kind.to_string(),
+                    count,
+                });
+            }
+            if parts.len() == 5 && parts[2] == "list" && parts[3] == "0" {
+                let index = arg_f32(msg, 0)?.max(0.0) as u32;
+                let label = match msg.args.get(2) {
+                    Some(OscType::String(s)) => s.trim().to_string(),
+                    _ => String::new(),
+                };
+                return Some(EosEvent::Palette {
+                    kind: kind.to_string(),
+                    index,
+                    number: parts[1].to_string(),
+                    label,
+                });
+            }
+        }
+        return None;
+    }
+
     // Playback: /eos/out/active/cue/text, /eos/out/pending/cue/text, /eos/out/active/cue
-    for (prefix, pending) in [("/eos/out/active/cue", false), ("/eos/out/pending/cue", true)] {
+    for (prefix, pending) in [
+        ("/eos/out/active/cue", false),
+        ("/eos/out/pending/cue", true),
+    ] {
         if a == format!("{prefix}/text") {
             let text = match msg.args.first() {
                 Some(OscType::String(s)) => s.trim().to_string(),
@@ -443,7 +596,9 @@ pub fn parse(msg: &OscMessage, user: u32) -> Option<EosEvent> {
     }
     if a == "/eos/out/active/cue" {
         let v = arg_f32(msg, 0)?;
-        return Some(EosEvent::CueProgress(if v > 1.0 { v / 100.0 } else { v }.clamp(0.0, 1.0)));
+        return Some(EosEvent::CueProgress(
+            if v > 1.0 { v / 100.0 } else { v }.clamp(0.0, 1.0),
+        ));
     }
 
     // Encoder wheels for the selection: /eos/out/active/wheel/<n> = "Hue  [120]", <category>, <value>
@@ -454,7 +609,11 @@ pub fn parse(msg: &OscMessage, user: u32) -> Option<EosEvent> {
             _ => String::new(),
         };
         let value = arg_f32(msg, 2);
-        return Some(EosEvent::Wheel { index, label, value });
+        return Some(EosEvent::Wheel {
+            index,
+            label,
+            value,
+        });
     }
 
     let user_sel = format!("/eos/out/user/{user}/selected/");
@@ -472,13 +631,17 @@ pub fn parse(msg: &OscMessage, user: u32) -> Option<EosEvent> {
     }
 
     // Parameters of the selection
-    let param_rest = a
-        .strip_prefix("/eos/out/param/")
-        .or_else(|| a.strip_prefix(&user_sel).and_then(|r| r.strip_prefix("param/")));
+    let param_rest = a.strip_prefix("/eos/out/param/").or_else(|| {
+        a.strip_prefix(&user_sel)
+            .and_then(|r| r.strip_prefix("param/"))
+    });
     if let Some(rest) = param_rest {
         let v = arg_f32(msg, 0)?;
         let path = rest.strip_suffix("/percent").unwrap_or(rest).to_string();
-        return Some(EosEvent::Param { path, value: (v / 100.0).clamp(0.0, 1.0) });
+        return Some(EosEvent::Param {
+            path,
+            value: (v / 100.0).clamp(0.0, 1.0),
+        });
     }
 
     None
@@ -506,17 +669,30 @@ pub fn parse_cue_text(text: &str) -> Option<CueInfo> {
     // Trailing time and percentage ("3.0", "0:05", "100%") aren't part of the label.
     // At most two of them, so a label like "Scene 2" keeps its number.
     for _ in 0..2 {
-        if words.last().is_some_and(|w| w.chars().all(|c| c.is_ascii_digit() || ".:%".contains(c))) {
+        if words
+            .last()
+            .is_some_and(|w| w.chars().all(|c| c.is_ascii_digit() || ".:%".contains(c)))
+        {
             words.pop();
         }
     }
-    Some(CueInfo { list, cue, label: words.join(" ") })
+    Some(CueInfo {
+        list,
+        cue,
+        label: words.join(" "),
+    })
 }
+
+/// Kinds of palettes / presets the bridge can list and fire.
+pub const PALETTE_KINDS: &[&str] = &["cp", "fp", "bp", "ip", "preset"];
 
 /// Split a wheel label like "Hue  [120]" into ("Hue", "120").
 pub fn wheel_label(label: &str) -> (String, String) {
     match label.split_once('[') {
-        Some((name, rest)) => (name.trim().to_string(), rest.trim_end().trim_end_matches(']').trim().to_string()),
+        Some((name, rest)) => (
+            name.trim().to_string(),
+            rest.trim_end().trim_end_matches(']').trim().to_string(),
+        ),
         None => (label.trim().to_string(), String::new()),
     }
 }
@@ -532,7 +708,12 @@ pub fn wheel_matches(path: &str, wheel_name: &str) -> bool {
 /// a mover with a colour wheel turns the colour wheel). Eos abbreviates names on
 /// the encoders ("Saturatn", "Color Whl"), so a few spellings are accepted.
 pub fn wheel_rank(path: &str, wheel_name: &str) -> Option<u8> {
-    let norm = |s: &str| s.chars().filter(|c| c.is_ascii_alphanumeric()).collect::<String>().to_ascii_lowercase();
+    let norm = |s: &str| {
+        s.chars()
+            .filter(|c| c.is_ascii_alphanumeric())
+            .collect::<String>()
+            .to_ascii_lowercase()
+    };
     let w = norm(wheel_name).replace("colour", "color");
     if w.is_empty() {
         return None;
@@ -547,11 +728,15 @@ pub fn wheel_rank(path: &str, wheel_name: &str) -> Option<u8> {
     };
     let starts = |p: &[&str]| p.iter().any(|k| w.starts_with(k));
     let has = |p: &[&str]| p.iter().any(|k| w.contains(k));
-    let colour_wheel = starts(&["color", "clr", "col"]) && has(&["wheel", "whl", "sel", "scrol", "scrl"]);
+    let colour_wheel =
+        starts(&["color", "clr", "col"]) && has(&["wheel", "whl", "sel", "scrol", "scrl"]);
     let gobo_spin = w.starts_with("gobo") && has(&["ind", "rot", "spd", "spin"]);
     match path {
         "color_wheel" => return colour_wheel.then_some(0),
-        "gobo" => return (w.starts_with("gobo") && !gobo_spin && has(&["wheel", "whl", "sel", "gobo1"])).then_some(0),
+        "gobo" => {
+            return (w.starts_with("gobo") && !gobo_spin && has(&["wheel", "whl", "sel", "gobo1"]))
+                .then_some(0)
+        }
         "gobo_rotate" => return gobo_spin.then_some(0),
         _ => {}
     }
@@ -579,10 +764,16 @@ pub fn count_channels(text: &str) -> u32 {
         let tok = tok.trim().to_ascii_lowercase();
         let tok = tok.replace(" thru ", "-");
         // Only the leading channel spec counts; stop at the label.
-        let spec: String = tok.chars().take_while(|c| c.is_ascii_digit() || *c == '-' || *c == '.' || *c == ' ').collect();
+        let spec: String = tok
+            .chars()
+            .take_while(|c| c.is_ascii_digit() || *c == '-' || *c == '.' || *c == ' ')
+            .collect();
         let spec = spec.split_whitespace().next().unwrap_or("");
         let n = match spec.split_once('-') {
-            Some((a, b)) => match (a.split('.').next().unwrap_or("").parse::<u32>(), b.split('.').next().unwrap_or("").parse::<u32>()) {
+            Some((a, b)) => match (
+                a.split('.').next().unwrap_or("").parse::<u32>(),
+                b.split('.').next().unwrap_or("").parse::<u32>(),
+            ) {
                 (Ok(a), Ok(b)) if b >= a => b - a + 1,
                 _ => 1,
             },
@@ -598,25 +789,88 @@ mod tests {
     use super::*;
 
     #[test]
+    fn palettes_and_fader_names() {
+        assert!(matches!(
+            parse(&m("/eos/out/get/cp/count", vec![OscType::Int(12)]), 1),
+            Some(EosEvent::PaletteCount { kind, count: 12 }) if kind == "cp"
+        ));
+        let msg = m(
+            "/eos/out/get/cp/7/list/0/6",
+            vec![
+                OscType::Int(6),
+                OscType::String("uid".into()),
+                OscType::String("Deep Red".into()),
+            ],
+        );
+        match parse(&msg, 1) {
+            Some(EosEvent::Palette {
+                kind,
+                index: 6,
+                number,
+                label,
+            }) => {
+                assert_eq!(
+                    (kind.as_str(), number.as_str(), label.as_str()),
+                    ("cp", "7", "Deep Red")
+                );
+            }
+            other => panic!("{other:?}"),
+        }
+        assert!(parse(
+            &m("/eos/out/get/cp/7/channels/list/0/4", vec![OscType::Int(6)]),
+            1
+        )
+        .is_none());
+        assert!(matches!(
+            parse(&m("/eos/fader/2/3/name", vec![OscType::String("Sub 5".into())]), 1),
+            Some(EosEvent::FaderName { bank: 2, index: 3, name }) if name == "Sub 5"
+        ));
+    }
+
+    #[test]
     fn cue_text() {
         assert_eq!(
             parse_cue_text("1/5 Opening Look 3.0 100%"),
-            Some(CueInfo { list: "1".into(), cue: "5".into(), label: "Opening Look".into() })
+            Some(CueInfo {
+                list: "1".into(),
+                cue: "5".into(),
+                label: "Opening Look".into()
+            })
         );
         assert_eq!(parse_cue_text("2/10.5 0:05 45%").unwrap().label, "");
         assert_eq!(parse_cue_text(""), None);
-        assert_eq!(parse_cue_text("1/5 Scene 2 3.0 100%").unwrap().label, "Scene 2");
+        assert_eq!(
+            parse_cue_text("1/5 Scene 2 3.0 100%").unwrap().label,
+            "Scene 2"
+        );
         assert!(matches!(
-            parse(&m("/eos/out/pending/cue/text", vec![OscType::String("1/6 Next 5".into())]), 1),
+            parse(
+                &m(
+                    "/eos/out/pending/cue/text",
+                    vec![OscType::String("1/6 Next 5".into())]
+                ),
+                1
+            ),
             Some(EosEvent::CueText { pending: true, .. })
         ));
     }
 
     #[test]
     fn active_wheel_labels() {
-        let msg = OscMessage { addr: "/eos/out/active/wheel/5".into(), args: vec![OscType::String("Hue  [120]".into()), OscType::Int(3), OscType::Float(120.0)] };
+        let msg = OscMessage {
+            addr: "/eos/out/active/wheel/5".into(),
+            args: vec![
+                OscType::String("Hue  [120]".into()),
+                OscType::Int(3),
+                OscType::Float(120.0),
+            ],
+        };
         match parse(&msg, 1) {
-            Some(EosEvent::Wheel { index: 5, label, value: Some(v) }) => {
+            Some(EosEvent::Wheel {
+                index: 5,
+                label,
+                value: Some(v),
+            }) => {
                 assert_eq!(wheel_label(&label), ("Hue".to_string(), "120".to_string()));
                 assert_eq!(v, 120.0);
             }
@@ -641,37 +895,67 @@ mod tests {
     }
 
     fn m(addr: &str, args: Vec<OscType>) -> OscMessage {
-        OscMessage { addr: addr.into(), args }
+        OscMessage {
+            addr: addr.into(),
+            args,
+        }
     }
 
     #[test]
     fn fader_levels_both_scales() {
         match parse(&m("/eos/fader/1/3", vec![OscType::Float(0.5)]), 1) {
-            Some(EosEvent::FaderLevel { bank: 1, index: 3, level }) => assert_eq!(level, 0.5),
+            Some(EosEvent::FaderLevel {
+                bank: 1,
+                index: 3,
+                level,
+            }) => assert_eq!(level, 0.5),
             other => panic!("{other:?}"),
         }
         match parse(&m("/eos/out/fader/1/10", vec![OscType::Float(75.0)]), 1) {
-            Some(EosEvent::FaderLevel { bank: 1, index: 10, level }) => assert_eq!(level, 0.75),
+            Some(EosEvent::FaderLevel {
+                bank: 1,
+                index: 10,
+                level,
+            }) => assert_eq!(level, 0.75),
             other => panic!("{other:?}"),
         }
-        assert!(parse(&m("/eos/fader/1/3/name", vec![OscType::String("x".into())]), 1).is_none());
+        // A fader's name is not a level.
+        assert!(!matches!(
+            parse(
+                &m("/eos/fader/1/3/name", vec![OscType::String("x".into())]),
+                1
+            ),
+            Some(EosEvent::FaderLevel { .. })
+        ));
     }
 
     #[test]
     fn params_and_selection() {
-        match parse(&m("/eos/out/user/1/selected/param/color/hue", vec![OscType::Float(50.0)]), 1) {
+        match parse(
+            &m(
+                "/eos/out/user/1/selected/param/color/hue",
+                vec![OscType::Float(50.0)],
+            ),
+            1,
+        ) {
             Some(EosEvent::Param { path, value }) => {
                 assert_eq!(path, "color/hue");
                 assert_eq!(value, 0.5);
             }
             other => panic!("{other:?}"),
         }
-        match parse(&m("/eos/out/param/pan/percent", vec![OscType::Float(25.0)]), 1) {
+        match parse(
+            &m("/eos/out/param/pan/percent", vec![OscType::Float(25.0)]),
+            1,
+        ) {
             Some(EosEvent::Param { path, .. }) => assert_eq!(path, "pan"),
             other => panic!("{other:?}"),
         }
         assert!(matches!(
-            parse(&m("/eos/out/user/1/selected/count", vec![OscType::Int(3)]), 1),
+            parse(
+                &m("/eos/out/user/1/selected/count", vec![OscType::Int(3)]),
+                1
+            ),
             Some(EosEvent::SelectedCount(3))
         ));
     }
@@ -701,9 +985,16 @@ mod tests {
         }
 
         // Eos -> bridge (reply to wherever the bridge is listening)
-        let pkt = encoder::encode(&OscPacket::Message(m("/eos/out/user/1/selected/count", vec![OscType::Int(5)]))).unwrap();
+        let pkt = encoder::encode(&OscPacket::Message(m(
+            "/eos/out/user/1/selected/count",
+            vec![OscType::Int(5)],
+        )))
+        .unwrap();
         console.send_to(&pkt, from).await.unwrap();
-        let ev = tokio::time::timeout(std::time::Duration::from_secs(2), rx.recv()).await.unwrap().unwrap();
+        let ev = tokio::time::timeout(std::time::Duration::from_secs(2), rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
         assert!(matches!(ev, EosEvent::SelectedCount(5)), "{ev:?}");
     }
 
@@ -711,7 +1002,10 @@ mod tests {
     fn active_channel_text() {
         assert_eq!(count_channels(""), 0);
         assert_eq!(count_channels("   "), 0);
-        assert_eq!(count_channels("41 [0] F-LED Test_Use_Only _4_3_L_Direct @ 773"), 1);
+        assert_eq!(
+            count_channels("41 [0] F-LED Test_Use_Only _4_3_L_Direct @ 773"),
+            1
+        );
         assert_eq!(count_channels("1-5, 8 [100] Mixed"), 6);
         assert_eq!(count_channels("2, 6-7"), 3);
         assert_eq!(count_channels("101.1 [50] Desc"), 1);
@@ -720,7 +1014,13 @@ mod tests {
             Some(EosEvent::ActiveChan(t)) if t.is_empty()
         ));
         assert!(matches!(
-            parse(&m("/eos/out/get/chans", vec![OscType::String("1-4 [0] Spot".into())]), 1),
+            parse(
+                &m(
+                    "/eos/out/get/chans",
+                    vec![OscType::String("1-4 [0] Spot".into())]
+                ),
+                1
+            ),
             Some(EosEvent::SelectedCount(4))
         ));
     }
@@ -752,7 +1052,10 @@ mod tests {
         };
         let (client, mut rx) = EosClient::connect(&cfg).await.unwrap();
         let (mut console, _) = listener.accept().await.unwrap();
-        let ev = tokio::time::timeout(Duration::from_secs(2), rx.recv()).await.unwrap().unwrap();
+        let ev = tokio::time::timeout(Duration::from_secs(2), rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
         assert!(matches!(ev, EosEvent::Connected));
 
         client.send_msg(cmd::key("go_0")).await;
@@ -765,9 +1068,40 @@ mod tests {
             _ => panic!(),
         }
 
-        let reply = encoder::encode(&OscPacket::Message(m("/eos/fader/1/2", vec![OscType::Float(0.25)]))).unwrap();
+        let reply = encoder::encode(&OscPacket::Message(m(
+            "/eos/fader/1/2",
+            vec![OscType::Float(0.25)],
+        )))
+        .unwrap();
         console.write_all(&frame(&reply, false)).await.unwrap();
-        let ev = tokio::time::timeout(Duration::from_secs(2), rx.recv()).await.unwrap().unwrap();
-        assert!(matches!(ev, EosEvent::FaderLevel { bank: 1, index: 2, .. }), "{ev:?}");
+        let ev = tokio::time::timeout(Duration::from_secs(2), rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(
+            matches!(
+                ev,
+                EosEvent::FaderLevel {
+                    bank: 1,
+                    index: 2,
+                    ..
+                }
+            ),
+            "{ev:?}"
+        );
+    }
+
+    #[test]
+    fn console_lock_event() {
+        let ev = |args| parse(&m("/eos/out/event/locked", args), 1);
+        assert!(matches!(
+            ev(vec![OscType::Int(1)]),
+            Some(EosEvent::Locked(true))
+        ));
+        assert!(matches!(
+            ev(vec![OscType::Float(0.0)]),
+            Some(EosEvent::Locked(false))
+        ));
+        assert!(matches!(ev(vec![]), Some(EosEvent::Locked(true))));
     }
 }

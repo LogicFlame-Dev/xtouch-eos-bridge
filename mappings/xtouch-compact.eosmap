@@ -21,6 +21,15 @@ page_sync_delay_ms = 200
 zero_eos_faders_on_exit = false
 zero_motors_on_exit = true
 
+# Lock: bank down, bank up, bank down, bank up (ends on the same page) to lock
+# or unlock. While locked, moved faders go back and the fader buttons blink.
+# Record your own sequence in the app under Mapping options.
+[lock]
+sequence = ["note.49", "note.50", "note.49", "note.50"]
+window_ms = 3000
+follow_eos = true
+lock_eos = true
+
 [feedback]
 page_ring = "encoder.page"
 
