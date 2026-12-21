@@ -5,7 +5,9 @@ mod live;
 mod mapping_view;
 mod setup;
 pub mod theme;
+mod tray;
 mod widgets;
+mod window_frame;
 
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -69,6 +71,9 @@ pub struct App {
     demo_pads: std::collections::HashMap<u32, f32>,
     pub logo: egui::TextureHandle,
     pub show_about: bool,
+    tray: Option<tray::Tray>,
+    /// Set by Quit: the next close really closes.
+    quitting: bool,
     pub scan: crate::discover::SharedScan,
     pub scanned_once: bool,
     pub manual_ip: bool,
@@ -111,6 +116,8 @@ impl App {
                     .load_texture("logo", img, egui::TextureOptions::LINEAR)
             },
             show_about: false,
+            tray: tray::create(cc.egui_ctx.clone(), &logo_icon()),
+            quitting: false,
             scan: Default::default(),
             scanned_once: false,
             manual_ip: false,
@@ -486,6 +493,21 @@ impl App {
         self.save_settings();
     }
 
+    pub fn has_tray(&self) -> bool {
+        self.tray.is_some()
+    }
+
+    fn show_window(ctx: &egui::Context) {
+        ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+        ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+        ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+    }
+
+    pub fn quit(&mut self, ctx: &egui::Context) {
+        self.quitting = true;
+        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+    }
+
     pub fn stop(&mut self) {
         if self.demo.take().is_some() {
             lock(&self.status).running = false;
@@ -626,8 +648,13 @@ impl App {
     }
 
     fn top_bar(&mut self, ui: &mut egui::Ui, st: &Status) {
+        // The bar doubles as the window's title bar: drag to move, double-click to maximise.
+        window_frame::drag_area(ui);
+        // Narrow windows drop the pills' detail text, then the selection pill.
+        let width = ui.available_width();
+        let (compact, tight) = (width < 1320.0, width < 1080.0);
         ui.horizontal(|ui| {
-            ui.add_space(4.0);
+            ui.add_space(window_frame::LEFT_INSET);
             // Logo
             let logo = ui.add(
                 egui::Image::new(&self.logo)
@@ -657,6 +684,7 @@ impl App {
             } else {
                 st.eos_target.clone()
             };
+            let target = if compact { String::new() } else { target };
             widgets::pill(ui, eos_col, eos_txt, &target, running && st.eos_online());
 
             let dev = self.device().map(|d| d.name).unwrap_or("No surface");
@@ -667,12 +695,14 @@ impl App {
             } else {
                 (FAINT, "Idle")
             };
-            widgets::pill(ui, sc, dev, stxt, false);
+            widgets::pill(ui, sc, dev, if compact { "" } else { stxt }, false);
 
             if running {
                 widgets::pill(ui, ACCENT, &format!("Page {}", st.page), "", false);
                 let sel = if st.selected > 0 { BLUE } else { FAINT };
-                widgets::pill(ui, sel, &format!("{} selected", st.selected), "", false);
+                if !tight {
+                    widgets::pill(ui, sel, &format!("{} selected", st.selected), "", false);
+                }
                 let (lc, ltxt, ldetail) = if st.locked {
                     (RED, "🔒 Locked", "")
                 } else {
@@ -687,6 +717,12 @@ impl App {
             }
 
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let close_tip = if self.tray.is_some() && !self.settings.quit_on_close {
+                    "Close (the bridge keeps running in the tray)"
+                } else {
+                    "Quit"
+                };
+                window_frame::buttons(ui, close_tip);
                 ui.add_space(6.0);
                 if running {
                     if widgets::big_button(ui, "■  STOP", RED).clicked() {
@@ -813,15 +849,47 @@ impl App {
 }
 
 impl eframe::App for App {
+    /// Runs even while the window is hidden: tray clicks, quitting, closing.
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        while let Some(action) = self.tray.as_ref().and_then(|t| t.poll()) {
+            match action {
+                tray::TrayAction::Show => Self::show_window(ctx),
+                tray::TrayAction::StartStop => {
+                    if self.is_running() {
+                        self.stop();
+                    } else {
+                        self.start();
+                    }
+                }
+                tray::TrayAction::Lock => {
+                    let locked = lock(&self.status).locked;
+                    self.set_lock(!locked);
+                }
+                tray::TrayAction::Quit => self.quit(ctx),
+            }
+        }
+        if lock(&self.status).quit_requested {
+            self.quit(ctx);
+        }
+        // Closing the window hides it; the bridge keeps running behind the tray icon.
+        if ctx.input(|i| i.viewport().close_requested())
+            && !self.quitting
+            && self.tray.is_some()
+            && !self.settings.quit_on_close
+        {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+        }
+        // While hidden, keep checking for tray clicks now and then.
+        ctx.request_repaint_after(Duration::from_millis(250));
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         if let Some(started) = self.demo {
             self.tick_demo(started);
             ui.ctx().request_repaint_after(Duration::from_millis(33));
         }
         let st = lock(&self.status).clone();
-        if st.quit_requested {
-            ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
-        }
         if self.bridge.is_some() && self.bridge.as_ref().is_some_and(|b| b.is_finished()) {
             // Bridge stopped on its own (error or MIDI unplugged).
             self.bridge = None;
@@ -880,6 +948,7 @@ impl eframe::App for App {
         if self.show_about {
             about::show(self, ui.ctx());
         }
+        window_frame::resize_edges(ui.ctx());
 
         // Toast
         if let Some((text, col, at)) = self.toast.clone() {
@@ -920,6 +989,10 @@ pub fn run(demo: Option<String>) -> eframe::Result {
             .with_inner_size([1240.0, 820.0])
             .with_min_inner_size([980.0, 640.0])
             .with_icon(Arc::new(logo_icon()))
+            .with_decorations(window_frame::NATIVE_FRAME)
+            .with_fullsize_content_view(true)
+            .with_titlebar_shown(false)
+            .with_title_shown(false)
             // Linux: Wayland takes the icon from the .desktop file with this name (see desktop_entry.rs).
             .with_app_id("eos-bridge"), // must match desktop_entry::APP_ID
         ..Default::default()

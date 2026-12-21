@@ -25,6 +25,8 @@ pub struct Settings {
     pub mapping: Option<PathBuf>,
     /// Start the bridge as soon as the app opens.
     pub autostart: bool,
+    /// Closing the window quits, instead of leaving the bridge running in the tray.
+    pub quit_on_close: bool,
 }
 
 pub fn config_dir() -> PathBuf {

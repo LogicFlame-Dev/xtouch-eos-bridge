@@ -3,6 +3,22 @@
 All notable changes to Eos Bridge. Versions follow [semantic versioning](https://semver.org).
 1.x was the original Node.js X-Touch bridge (last release 1.0.9, still on the `main` branch).
 
+## 2.14.0 - 2026-12-21
+
+### Added
+- The OS title bar is gone: the app's top bar is the title bar. Drag it to move the
+  window and double-click it to maximise. Windows and Linux get minimise, maximise and
+  close buttons and resizable edges; macOS keeps its traffic lights over the bar.
+- Runs in the background: closing the window hides it and the bridge keeps running.
+  A tray icon (menu bar on macOS) has Show, Start/Stop bridge, Lock/Unlock surface and
+  Quit. Left-click the icon to show the window (Windows). Turn it off under
+  Setup > Startup. Quit still zeroes the motors first.
+- Narrow windows drop the top bar pills' detail text so nothing overlaps.
+
+### Build
+- New default `tray` feature (tray-icon). Linux builds need `libgtk-3-dev`,
+  `libayatana-appindicator3-dev` and `libxdo-dev`, or `--no-default-features`.
+
 ## 2.13.0 - 2026-12-21
 
 ### Added

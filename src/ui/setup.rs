@@ -107,6 +107,22 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                     &mut app.settings.autostart,
                     "Start the bridge automatically when the app opens",
                 );
+                let tray = app.has_tray();
+                let mut background = !app.settings.quit_on_close;
+                ui.add_enabled_ui(tray, |ui| {
+                    ui.checkbox(
+                        &mut background,
+                        "Keep running in the background when the window is closed (open it again from the tray icon)",
+                    )
+                });
+                app.settings.quit_on_close = !background;
+                if !tray {
+                    ui.label(
+                        RichText::new("No tray icon on this system, so closing the window quits.")
+                            .size(12.0)
+                            .color(FAINT),
+                    );
+                }
                 ui.add_space(4.0);
                 ui.label(
                     RichText::new(format!(

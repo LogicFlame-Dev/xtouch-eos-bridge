@@ -1,6 +1,6 @@
 [package]
 name = "eos-bridge"
-version = "2.13.0"
+version = "2.14.0"
 edition = "2021"
 description = "Bridge MIDI control surfaces (X-Touch Compact, Launchpad) to ETC Eos over OSC"
 license = "MIT"
@@ -23,6 +23,17 @@ tokio = { version = "1.55.0", features = ["full"] }
 toml = "1.2.3"
 tracing = "0.1.45"
 tracing-subscriber = { version = "0.3.24", features = ["env-filter"] }
+tray-icon = { version = "0.28", optional = true }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+gtk = { version = "0.19", optional = true }
+
+[features]
+default = ["tray"]
+# Tray icon so the bridge can keep running with the window closed.
+# Linux needs libgtk-3-dev, libayatana-appindicator3-dev and libxdo-dev to build it;
+# build with --no-default-features to leave it out.
+tray = ["dep:tray-icon", "dep:gtk"]
 
 [profile.release]
 lto = true
