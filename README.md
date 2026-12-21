@@ -4,8 +4,8 @@ A desktop app that connects MIDI control surfaces to ETC Eos over OSC. It is the
 
 Supported surfaces:
 
-- **Behringer X-Touch Compact**: same behaviour as the Node version
-- **Novation Launchpad MK2, X, Mini MK3 and Pro MK3**: starter mapping. The SysEx and button layout come from Novation's docs and haven't been tested on hardware yet.
+- **Behringer X-Touch Compact**: everything the Node version did, plus layer B for the selected channels
+- **Novation Launchpad MK2**: virtual faders, bumps, palette quick-select and a fader page overview, tested on a desk. The X, Mini MK3 and Pro MK3 use the same mapping but haven't been tested on hardware yet.
 - **Akai Fire**: coming soon
 
 ## What it does
@@ -16,6 +16,11 @@ Supported surfaces:
 - Fader paging, with the page shown on the encoder LED ring
 - Coarse and fine pan/tilt, plus zoom, hue, saturation and CCT on the top row (top row only while fixtures are selected)
 - GO, STOP/BACK, subs, macros, any Eos key, command-line text or raw OSC
+- **X-Touch layer B** controls the selected channels: faders for intensity, red, green, blue, white, amber, zoom, edge and iris, and encoders for colour wheel, gobo, gobo rotate, frost and more. The faders pick up the selection's values from Eos and drop to zero when nothing is selected.
+- **Launchpad virtual faders:** each grid column is a fader (rows 2–8, bottom pad = 0%) and the side column is fader 9. The pads light to the Eos level, blue with a red top pad, and the colours can be changed per fader. The bottom row and the bottom side button are bumps.
+- **Launchpad pad modes:** top 5, 6 and 7 switch the grid to colour, focus or beam palettes, one pad per palette (tap again to go back). Hold top 8 to see every fader page: the current page is white, pages with something on them are amber, and tapping a pad jumps there.
+- **Surface lock:** press a button sequence to lock the surface (Launchpad: top 8, 7, 6, 5; X-Touch: bank down, up, down, up). While locked, nothing on the surface does anything. Motor faders still follow Eos, and one that gets pushed goes back. The Launchpad shows a padlock in an animated gradient, and the X-Touch blinks its fader buttons. The lock is linked to the console's own lock (Shift+Escape) in both directions, and can be toggled from the lock pill in the top bar.
+- **Playback:** the Live view shows the active and pending cue of the selected cue list, with progress
 - **Safe quit:** motor faders go to zero. Eos faders are left alone unless you turn on "Also set Eos faders to zero" under Mapping options.
 
 ## Using the app
@@ -23,8 +28,8 @@ Supported surfaces:
 Run `eos-bridge` (on Windows, `eos-bridge.exe`).
 
 - **Setup:** pick your surface and MIDI ports (or press *Auto-detect*), then enter the Eos IP and ports. Everything saves automatically.
-- **Live:** shows fader strips, the selection and its parameters, surface activity, and Eos online/offline status.
-- **Mapping:** click a control to change what it does. To add a control, press **Learn new** and touch it on the surface. Edits apply immediately. Use *Save as* to keep them as a named mapping, for example one per show.
+- **Live:** shows fader strips, the selection and its parameters (with which encoder controls each), the current cue, the Launchpad's pads (click one to press it), surface activity, and Eos online/offline status.
+- **Mapping:** click a control to change what it does. To add a control, press **Learn new** and touch it on the surface. Edits apply immediately. Use *Save as* to keep them as a named mapping, for example one per show. *Mapping options* has fader calibration, what happens on quit, and the surface lock (record a sequence, gradient colours and speed, and whether it follows or locks the console).
 - **Log:** everything the bridge has done this session.
 
 **Connecting to Eos.** With **TCP**, enter the console's IP and you're done.
@@ -49,6 +54,7 @@ Command-line options:
 
 ```text
 eos-bridge --demo              preview the UI with animated sample data (no hardware needed)
+eos-bridge --demo launchpad-mk2   the same, with a Launchpad
 eos-bridge --headless          run with saved settings and no window (Ctrl+C quits safely)
 eos-bridge --list-ports        list MIDI ports and supported surfaces
 eos-bridge --export-mapping xtouch-compact my-show.eosmap
@@ -58,6 +64,7 @@ Settings and mappings are stored in:
 
 - Windows: `%APPDATA%\LogicFlame\Eos Bridge\config\`
 - macOS: `~/Library/Application Support/dev.LogicFlame.Eos-Bridge/`
+- Linux: `~/.config/eosbridge/`
 
 ## Mapping files (`.eosmap`)
 
@@ -82,10 +89,23 @@ action = { param = "zoom", step = 0.02 }
 when = "fixture_selected"
 
 [[bind]]
-control = "pad.1.1"            # Launchpad
-action = { macro = 5 }
-color = "green"
-color_active = "white"
+control = "pad.2..8.1"         # Launchpad: a column of pads as fader 1
+action = { strip = 1 }
+color = "blue"                 # lit pads
+color_active = "red"           # top pad
+
+[[bind]]
+control = "button.top.8"
+action = { mode = "pages", hold = true }
+
+# Optional: lock the surface with a button sequence
+[lock]
+sequence = ["button.top.8", "button.top.7", "button.top.6", "button.top.5"]
+window_ms = 3000               # time allowed between presses
+colors = ["#ff2a6d", "#7b2cff", "#05d9e8"]   # padlock gradient
+speed = 0.4                    # gradient cycles per second
+follow_eos = true              # lock/unlock with the console
+lock_eos = true                # locking here locks the console too
 ```
 
 Available actions:
@@ -97,6 +117,8 @@ Available actions:
 - `{ sub = N }` and `{ macro = N }`
 - `{ cmd = "Chan 1 Full Enter" }`
 - `{ osc = "/eos/...", args = [...] }`
+- `{ strip = N }`: a range of pads that together make fader N (add `step`/`steps` to set levels by hand)
+- `{ mode = "color_palettes" }`: switch the pad grid to a quick-select mode. Modes: `color_palettes`, `focus_palettes`, `beam_palettes`, `intensity_palettes`, `presets`, `pages`. Add `hold = true` to show it only while the button is held.
 
 Any control the app doesn't name can be used as `cc.N` or `note.N`. See `mappings/` for the built-in defaults.
 
@@ -126,7 +148,11 @@ src/
   main.rs            CLI flags, headless mode
   ui/about.rs        About dialog
   engine.rs          all bridge behaviour (pickup, motors, bumps, paging, encoders) + runner
-  eos.rs             OSC over UDP: commands and parsing of what Eos sends back
+  engine_modes.rs    Launchpad pad modes (palettes, fader page overview)
+  engine_lock.rs     surface lock and the padlock animation
+  eos.rs             OSC commands and parsing of what Eos sends back
+  discover.rs        finding Eos consoles on the network
+  desktop_entry.rs   Linux menu entry and icon
   mapping.rs         .eosmap format: parsing, ranges, validation, saving
   settings.rs        app settings and where files live
   midi.rs            MIDI ports (midir: WinMM / CoreMIDI / ALSA)
