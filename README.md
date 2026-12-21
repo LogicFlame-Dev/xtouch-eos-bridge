@@ -8,11 +8,11 @@
 
 Motor faders that follow the console, virtual faders on a Launchpad, palettes at your fingertips, and a surface lock that's linked to the desk.
 
-![Version](https://img.shields.io/badge/version-2.35.1-f5a623)
+![Version](https://img.shields.io/badge/version-2.35.3-f5a623)
 ![Platforms](https://img.shields.io/badge/platforms-Windows%20%7C%20macOS%20%7C%20Linux-3b82f6)
 ![Rust](https://img.shields.io/badge/built%20with-Rust-b7410e)
 
-<img src="docs/screenshots/live.png" alt="The Live view" width="820">
+<img src="docs/screenshots/live.png" alt="The Live view: X-Touch Compact faders with a Launchpad as the programming keypad" width="820">
 
 </div>
 
@@ -123,9 +123,11 @@ While locked, nothing on the surface does anything. Motor faders keep following 
 - **Safe quit.** Motor faders go to zero; Eos faders are left alone unless you ask.
 - **Your mappings.** Change anything in the app, learn controls by touching them, and keep a mapping per show.
 
-| Launchpad, locked | Mapping editor |
+| Two surfaces, locked together | Mapping editor |
 | --- | --- |
-| <img src="docs/screenshots/launchpad-locked.png" alt="Launchpad locked" width="400"> | <img src="docs/screenshots/mapping.png" alt="Mapping editor" width="400"> |
+| <img src="docs/screenshots/launchpad-locked.png" alt="Launchpad and Akai Fire locked together" width="400"> | <img src="docs/screenshots/mapping.png" alt="Mapping editor" width="400"> |
+
+<img src="docs/screenshots/two-surfaces.png" alt="A Launchpad running the faders with an Akai Fire as the programming keypad" width="820">
 
 <img src="docs/screenshots/akai-fire.png" alt="The Akai Fire in the Live view" width="820">
 
@@ -268,12 +270,22 @@ Download from **Releases** (each push to `rust-rewrite` publishes a pre-release 
 | OS | Installer | First start |
 | --- | --- | --- |
 | **Windows** | `EosBridge-Setup-<version>.exe`: installs for you (no admin), Start menu entry, optional desktop icon, uninstaller in Settings → Apps | SmartScreen says "Windows protected your PC": **More info** → **Run anyway**. |
-| **macOS** (Apple Silicon and Intel) | `EosBridge-<version>-macos.dmg`: drag **Eos Bridge** onto **Applications** | Right-click **Eos Bridge** → **Open** → **Open**. If macOS still refuses: System Settings → Privacy & Security → **Open Anyway**. |
+| **macOS** (Apple Silicon and Intel) | `EosBridge-<version>-macos.dmg`: drag **Eos Bridge** onto **Applications** | Right-click **Eos Bridge** → **Open** → **Open**. If macOS still refuses: System Settings → Privacy & Security → **Open Anyway**. Still flashing in the Dock? See [Mac won't open it](#mac-wont-open-it). |
 | **Linux** (Debian, Ubuntu, Mint…) | `eos-bridge_<version>_amd64.deb`: `sudo apt install ./eos-bridge_<version>_amd64.deb` | From the app menu. |
 
 **Updates:** the app checks Releases every few hours and shows a green **⬆ Update** pill in the top bar when a newer build is out (click it for the notes and the installer). Turn it off, or leave out test builds, under Setup → Startup and updates. The repository needs to be public for this.
 
 Just the program, no install: `eos-bridge-windows.zip`, `eos-bridge-macos.zip`, `eos-bridge-linux.tar.gz` (any Linux; it adds itself to the app menu, and the tray icon needs `libayatana-appindicator3-1`). The installer scripts are in `installer/`.
+
+#### Mac won't open it
+
+On some Macs (seen on an Intel MacBook Pro running macOS 15), Gatekeeper keeps blocking the unsigned app: it flashes in the Dock and closes, and **Open Anyway** never sticks. Until the app is signed and notarised, make a small launcher once. Open Terminal and paste:
+
+```bash
+osacompile -o "/Applications/Eos Bridge Launcher.app" -e 'do shell script quoted form of "/Applications/Eos Bridge.app/Contents/MacOS/eos-bridge" & " > /dev/null 2>&1 &"'
+```
+
+Then open **Eos Bridge Launcher** from Applications or Launchpad (it can live in the Dock). The launcher is built on your own Mac, so macOS trusts it, and it starts Eos Bridge directly. It has a plain script icon; Eos Bridge's own icon still shows in the Dock while it runs.
 
 ### From source
 

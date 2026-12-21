@@ -3,6 +3,24 @@
 All notable changes to Eos Bridge. Versions follow [semantic versioning](https://semver.org).
 1.x was the original Node.js X-Touch bridge (last release 1.0.9, archived on the `Archive---NodeJs` branch).
 
+## 2.35.3 - 2026-12-21
+
+### Changed
+- README screenshots show two surfaces: X-Touch Compact with a Launchpad
+  keypad, Launchpad with an Akai Fire keypad, and both locked together.
+- Top bar: with two surfaces the pills shorten sooner, so they no longer run
+  under the STOP button on mid-size windows.
+- Preview mode (`--demo a+b`) shows the Launchpad keypad's top-row lights.
+
+## 2.35.2 - 2026-12-21
+
+### Changed
+- macOS: READ ME FIRST and README explain what to do when Gatekeeper keeps
+  blocking the unsigned app (it flashes in the Dock and "Open Anyway" never
+  sticks): a one-line Terminal command makes an "Eos Bridge Launcher" app on
+  your own Mac that starts it. Found on an Intel MacBook Pro with macOS 15.
+  The real fix is Developer ID signing and notarisation, for later.
+
 ## 2.35.1 - 2026-12-21
 
 ### Changed

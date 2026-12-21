@@ -205,14 +205,6 @@ impl App {
     }
 
     fn start_demo(&mut self, device: &str) {
-        self.updates.pretend(crate::update::Release {
-            version: "9.9.9".into(),
-            tag: "v9.9.9-B".into(),
-            url: crate::update::releases_page(),
-            download: None,
-            prerelease: true,
-            notes: "Preview only: this is how a new build is announced.".into(),
-        });
         // `main+prog`, e.g. `xtouch-compact+akai-fire`: a programming surface too.
         let (device, prog) = device.split_once('+').unwrap_or((device, ""));
         if let Some(p) = crate::devices::find(prog) {
@@ -517,6 +509,22 @@ impl App {
             for b in &m.bindings {
                 if let (Some(c), false) = (b.color, b.control.starts_with("pad.")) {
                     p.surface.insert(b.control.clone(), c);
+                }
+            }
+            // Keypad lights on the mode buttons, as the engine shows them.
+            let k = &m.file.keypad;
+            if !k.chord.is_empty() {
+                for b in &m.bindings {
+                    if matches!(b.action, crate::mapping::Action::Mode { .. }) {
+                        let v = if k.chord.contains(&b.control) {
+                            k.color_value()
+                        } else if k.keep_modes {
+                            continue;
+                        } else {
+                            0
+                        };
+                        p.surface.insert(b.control.clone(), v);
+                    }
                 }
             }
             for slot in 0..(g.0 as u32 * g.1 as u32).min(64) {
@@ -1030,6 +1038,10 @@ impl App {
         // An update pill takes room too.
         let extra = if self.update_available().is_some() {
             300.0
+        } else {
+            0.0
+        } + if self.settings.prog.is_some() {
+            220.0
         } else {
             0.0
         };

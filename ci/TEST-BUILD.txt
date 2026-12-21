@@ -16,6 +16,15 @@ INSTALLERS (recommended)
            Open. If macOS still refuses: System Settings > Privacy &
            Security > "Open Anyway". (Apple Silicon and Intel Macs.)
 
+           If it still won't open (it flashes in the Dock, or "Open Anyway"
+           never sticks), make a launcher once. Open Terminal and paste
+           this as one line:
+
+             osacompile -o "/Applications/Eos Bridge Launcher.app" -e 'do shell script quoted form of "/Applications/Eos Bridge.app/Contents/MacOS/eos-bridge" & " > /dev/null 2>&1 &"'
+
+           Then open "Eos Bridge Launcher" from Applications or Launchpad
+           (you can keep it in the Dock). It starts Eos Bridge for you.
+
   Linux    Debian / Ubuntu / Mint: sudo apt install ./eos-bridge_<version>_amd64.deb
            It appears in your app menu.
 
