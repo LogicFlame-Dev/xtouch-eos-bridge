@@ -3,6 +3,19 @@
 All notable changes to Eos Bridge. Versions follow [semantic versioning](https://semver.org).
 1.x was the original Node.js X-Touch bridge (last release 1.0.9, archived on the `Archive---NodeJs` branch).
 
+## 2.32.0 - 2026-12-21
+
+### Added
+- Surfaces reconnect by themselves. If a surface is unplugged or its USB
+  drops, the bridge keeps running (Eos stays connected), says so in the log
+  and the top bar ("Unplugged, waiting"), and checks every second. When it's
+  back, it's set up again with everything it showed before: lights, pad mode,
+  screen, lock and motor positions as Eos has them now. Works for the main
+  and the programming surface, also when the port's number changes after
+  replugging (ALSA's "40:0" -> "44:0", Windows' "2- " prefix).
+- A programming surface that isn't plugged in when the bridge starts joins in
+  as soon as it is (no restart needed).
+
 ## 2.31.9 - 2026-12-21
 
 ### Added

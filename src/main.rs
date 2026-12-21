@@ -115,14 +115,13 @@ fn headless() -> Result<()> {
     };
     let mapping = settings::load_mapping(&settings::resolve_source(&s, &device), &device)?;
     let status = Arc::new(Mutex::new(engine::Status::default()));
-    // The programming surface, if set up and plugged in.
+    // The programming surface, if set up (it joins once plugged in).
     let prog = s.prog.as_ref().and_then(|p| {
         let info = p.device()?;
         let (pin, pout) = (p.midi_in.clone()?, p.midi_out.clone()?);
-        if !ins.contains(&pin) || !outs.contains(&pout) || pin == midi_in {
+        if pin == midi_in {
             eprintln!(
-                "Programming surface {} not found; running without it",
-                info.name
+                "The programming surface uses the main surface's MIDI port; running without it"
             );
             return None;
         }
