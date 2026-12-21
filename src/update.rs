@@ -86,12 +86,6 @@ impl Updates {
         });
     }
 
-    /// Shows a made-up release (preview mode, screenshots).
-    pub fn pretend(&mut self, release: Release) {
-        *self.state.lock().unwrap() = State::Available(release);
-        self.last = Some(Instant::now());
-    }
-
     /// Forget the last result (e.g. after switching test builds on/off).
     pub fn reset(&mut self) {
         if self.state() != State::Checking {
